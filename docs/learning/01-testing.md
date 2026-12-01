@@ -28,6 +28,22 @@ Spring test bean replacement changed across releases. `@MockBean` was the tradit
 A proposed unit test for the actual transition service (new code; no existing test class is claimed) can use real `EscrowTransaction`, `EscrowStatus`, and a mocked log collaborator. Constructor and method signatures are from `backend/src/main/java/com/revertpay/escrow/EscrowTransitionService.java`:
 
 ```java
+import com.revertpay.escrow.EscrowStatus;
+import com.revertpay.escrow.EscrowStatusLogService;
+import com.revertpay.escrow.EscrowTransaction;
+import com.revertpay.escrow.EscrowTransitionService;
+import com.revertpay.escrow.InvalidTransitionException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+
 @ExtendWith(MockitoExtension.class)
 class EscrowTransitionServiceTest {
     @Mock
@@ -144,3 +160,107 @@ When a concurrency test flakes, capture SQL and SQLSTATE, thread/task identity, 
 10. Cause a controlled exception after a write inside the service transaction; assert all rows/balances from a fresh transaction.
 
 </details>
+
+## Deeper lab: test contracts, not call choreography
+
+A useful test begins with an observable contract. For a transition, the contract is “a SHIPPED escrow can become RELEASED and a transition record captures the previous and new state.” The test above checks both. It does not assert that `isValid` was invoked: that private implementation detail can be refactored without changing behavior. Conversely, checking only the final status would miss a broken audit call. Choose assertions from the business contract, not from a desire to increase assertion count.
+
+A test name should say the condition and outcome. `shippedToReleasedChangesStatusAndLogsTransition` is more diagnostic than `test1`. Keep fixtures explicit enough to reveal critical state; a large “make everything valid” fixture factory can hide whether buyer, seller, status, deadline, and amount matter. Shared builders are worthwhile when they make setup clearer, but tests should override the important domain fields visibly.
+
+Test one primary reason for failure at a time. If a request is invalid because it is both unauthorized and in an illegal state, the observed exception may depend on check ordering. Construct a separate case for ownership denial and a separate case for illegal state so a change in validation order does not accidentally erase coverage. For security-sensitive APIs, test whether response behavior leaks resource existence according to the application's policy.
+
+### A test-double decision checklist
+
+Before mocking a collaborator, ask: is its behavior outside this test's boundary? Is the interaction itself part of the contract? Could a real lightweight value object be used? Would mocking hide the behavior we need to verify? For a transition unit test, a real `EscrowTransaction` is appropriate because its status mutation is the behavior; mocking it would make the test depend on mocked getters/setters and prove very little. Mocking `EscrowStatusLogService` is reasonable because the unit test is not validating the persistence details of status logs. In a rollback test, however, a mock ledger repository would invalidate the experiment—the question is whether real database writes roll back.
+
+Mocks can create impossible states. A stubbed repository may return an escrow whose ID does not match the request, or return a seller account that could never be loaded from the database. Keep stubs minimal and consistent. Mockito strictness helps flag unused stubs, which often indicate test drift. Avoid lenient stubbing as a routine way to silence warnings.
+
+### Testing the HTTP boundary without booting every bean
+
+A focused MVC test is useful for verifying JSON validation and status mapping, but its exact controller dependencies must be mocked or imported. In Spring Boot 4 / Spring Framework 7 projects, check the actual test annotations resolved by Maven rather than copying a tutorial written for Boot 2. The repository has `spring-boot-starter-webmvc-test` in test scope, but there is no evidence that a particular controller slice test has been authored. Do not assume `@WebMvcTest` automatically includes custom security configuration or every `@ControllerAdvice`; explicitly import/configure what the slice needs and assert authentication/authorization behavior.
+
+For a protected release endpoint, a useful matrix is: unauthenticated request, authenticated non-owner, buyer owning an escrow in a release-eligible state, buyer owning an escrow in a non-eligible state, malformed body, and repeated request. The expected status code is a contract decision; tests should derive it from `GlobalExceptionHandler` and controller behavior rather than inventing a conventional 403/404. Check the actual source before asserting exact response shapes.
+
+### Transaction boundaries are proxy boundaries
+
+Spring's `@Transactional` is typically applied by a proxy around a Spring-managed bean. A call from one method to another method on the same instance (self-invocation) bypasses that proxy in the usual proxy mode. A unit test that constructs an object with `new` cannot establish transaction behavior. Invoke the managed bean from the test context, and make assertions from a separate transaction/connection when commit visibility matters.
+
+The distinction between flush and commit matters. Hibernate can defer SQL until flush; the database can reject a unique constraint at flush or commit depending on constraint type. Calling `save` without `flush` and observing no exception does not prove persistence succeeded. `saveAndFlush` forces pending SQL, but a surrounding transaction can still roll back later. For a true commit failure, arrange transaction completion and inspect the outcome afterward. Avoid assuming a test framework's rollback behavior is identical to production service calls.
+
+A transaction rollback test should be engineered so failure occurs after at least one intended write. If failure happens before the first write, the test proves little about atomicity. A deterministic approach is a test-only database constraint that rejects the second write, or a controlled collaborator failure invoked after an earlier repository operation; the subject still needs a real transaction and real persistence. Afterwards, query the escrow, both account balances, and ledger entries in a fresh transaction. A matching set of unchanged values is stronger evidence than a thrown exception alone.
+
+### Database concurrency: what the test must arrange
+
+A robust release-race test has four phases: (1) commit fixture data; (2) create independent workers that each enter the Spring transactional service; (3) synchronize their start and collect results without losing thrown exceptions; (4) query the final durable invariant in a new transaction. Worker tasks must not share an `EntityManager`, managed entity instance, or test-thread transaction. Each service call should obtain its own persistence context/transaction through Spring.
+
+A fixed pool of 50 can stress the connection pool rather than the lock. If the pool has 10 connections, at most 10 workers can be executing SQL concurrently; others queue. This is not inherently wrong, but record pool size and lock wait behavior. Avoid making executor size larger than host/DB capacity without understanding the effect. Always use timeouts for latch waits and `Future.get`; in `finally`, release the start latch so failed setup does not strand workers, shut down the executor, and await termination. If `awaitTermination` fails, report it and ensure no worker continues mutating test data after the test ends.
+
+The current concurrency test filters `ledgerEntryRepository.findAll()` by `reference_id`; depending on dataset size this loads unrelated entries and can make the test slow or fragile. A repository query scoped by reference is a good future improvement, but it should be introduced with an actual repository method and tested—not asserted to exist today. The test's exact outcome capture also deserves care: count expected business conflicts separately from unexpected database/runtime failures. Preserve causes in test output; do not turn every `RuntimeException` into “request rejected.”
+
+### Concurrent tests are probabilistic experiments
+
+Latches create a coordinated release point but not a deterministic interleaving. The OS scheduler, JVM pauses, connection pool and DB lock acquisition determine the actual sequence. If removing a lock does not make the test fail on one run, that does not prove the lock unnecessary. Use repeatable loops (`@RepeatedTest` or a controlled test runner), add test-only barriers at carefully selected points if necessary, and inspect outcomes. Avoid arbitrary `Thread.sleep` as synchronization; it slows tests and remains scheduler-dependent.
+
+To test two replicas, launch two independently configured Spring application processes (or containers) against one PostgreSQL database. Send requests through a test client that can deliberately distribute them to each process, and assert the same database invariant. Do not put both HTTP calls through one load-balanced endpoint and assume they reached different pods; record instance identity or direct requests to each process. This proves more than a single-JVM test, but still only under the schedules, failure injection, versions, and topology exercised.
+
+### Idempotency test matrix
+
+| Scenario | Request identity | Expected durable effect |
+|---|---|---|
+| First valid request | New key, valid payload | One transition and one ledger operation |
+| Network retry | Same key, same canonical payload | Return/reconstruct prior result; no additional posting |
+| Key misuse | Same key, changed amount/escrow | Conflict; no second side effect |
+| Concurrent duplicate | Same key submitted in parallel | One winner; other observes/replays established result |
+| New key after completion | Different key, same escrow action | Domain state still blocks duplicate release |
+| Missing key | No key | Explicit API policy; never accidental undefined behavior |
+
+A request hash binds the idempotency key to the semantic payload. Canonicalization means stable field selection/order/normalization: hash an explicit structured representation, not arbitrary incoming JSON bytes if whitespace or property order should not change meaning. Include an algorithm/version strategy if canonicalization may evolve. Store the result or enough durable state to reconstruct the same response. A unique key alone cannot distinguish an exact retry from key reuse for a different operation.
+
+### Ownership test matrix and privilege boundaries
+
+Resource ownership is a domain rule independent of JWT signature validity. A valid token can still belong to a user who is not the escrow buyer or seller. Test each action against actual roles and ownership relationships. An admin path must be explicit and audited, not inferred from “the admin can probably do it.” Include a user with a different ID but the same role, a seller attempting a buyer-only release, and an owner attempting a release in an illegal state. Tests should verify neither ledger write nor state change occurred after denial.
+
+### Diagnosing failed tests systematically
+
+Classify the failure before changing code:
+
+- **Assertion failure:** compare expected/actual durable state and fixture setup.
+- **Context startup failure:** inspect missing datasource values, secret properties, bean creation and resolved dependency versions.
+- **Timeout:** inspect thread dumps, connection pool starvation, DB lock waits and leaked executor workers.
+- **Constraint violation:** capture SQLSTATE and identify whether the constraint enforces intended uniqueness or exposes a fixture collision.
+- **Flaky result:** record run number, thread count, pool size, seed IDs, database engine/version and SQL logs; do not “fix” by adding a long sleep.
+- **Passed but suspicious:** verify test actually reached the intended branch and made assertions about state. Mutation testing is especially effective here.
+
+### Coverage and mutation example
+
+Suppose `EscrowTransitionService.isValid` includes every switch arm and JaCoCo reports full branch coverage. A test may still assert that `RELEASED → RELEASED` is allowed because the expected value was copied from the same faulty implementation. Coverage is high; specification is wrong. A mutation tool can flip `newStatus == RELEASED` to `newStatus != RELEASED`; tests should catch it. Mutation score is also not correctness proof: generated mutations can be equivalent or irrelevant. Use it to challenge whether tests detect meaningful behavioral changes.
+
+### Testing readiness checklist for RevertPay
+
+Before considering a release path safe to evolve, verify: the test database engine matches production; fixture setup commits before worker calls; transactional service is invoked via Spring; release state and both ledger sides are asserted; account balances reconcile; duplicate requests are tested both sequentially and concurrently; unauthorized actors produce no writes; expected failures are distinguished from infrastructure failures; executor and container cleanup is reliable; and any missing test coverage is described honestly. The repository already has valuable concurrent and rollback-related tests, but a complete testing strategy still requires checking their actual configuration, execution result, and environment.
+
+## Proposed Testcontainers wiring: lifecycle and isolation
+
+This repository currently relies on external datasource environment variables and has no container test dependencies. A maintainable addition should follow the Spring Boot 4.1.1 dependency model rather than copying old version numbers. First inspect the resolved dependency tree and Spring Boot documentation for the matching Testcontainers integration; pin a consistent Testcontainers BOM/version and add PostgreSQL plus JUnit Jupiter modules in test scope. The container image version should match the production PostgreSQL major version. The test must fail loudly if Docker is unavailable instead of silently skipping the database integration suite in CI.
+
+A typical design uses a static PostgreSQL container per test class, exposes its JDBC URL/username/password to Spring's datasource configuration, and lets Spring build its pool after the container is available. Newer Boot versions can expose a container as a service connection; otherwise a dynamic property registration hook supplies the values. Exact annotation/package names are version-sensitive, so verify against the project's actual dependency API before compiling a proposed snippet. Do not write a tutorial code fragment that appears ready-to-paste while the matching dependencies are absent.
+
+Lifecycle choices are meaningful. One container per class gives a fast startup and can share database state between methods; isolate with transactions, unique records and cleanup. One container per test offers stronger isolation but has cost and can make a large suite slow. A reusable local container can speed development but should not leak state into CI. Database-level truncation is dangerous in parallel suites; use isolated schemas/databases or stable unique keys. For concurrency tests, do not wrap worker operations in the test's transaction, and do not have cleanup execute until every future is complete.
+
+Spring context caching can keep an application context bound to a container that has already stopped if lifecycle ordering is wrong. Container lifetime must outlast the context that uses it. Test failure output should include the container logs, JDBC engine version and relevant SQL exception details. Testcontainers proves behavior against the configured container image, not every production extension, collation, parameter, or managed-service setting; align those deliberately.
+
+## Review rubric for a test change
+
+When reviewing a test PR, ask: what invariant is under test, and where is that invariant enforced? Is the assertion on an externally meaningful result or only a private method? Does the fixture represent a valid domain state? Could the test pass if no operation occurred? Could it pass if two operations occurred? Does rollback happen before assertion? Is a database behavior being “tested” with a mock? Do parallel runs interfere through global IDs or shared accounts? Are retries/timeout outcomes distinguished? Does the test fail when the relevant behavior is mutated? A test that answers these questions is more valuable than a high count of shallow examples.
+
+### Challenge solutions to discuss after attempting the work
+
+For the first practical challenge, a transition unit test should construct the actual entity, set a legal starting state, call the actual service, then assert both status and the log interaction. For the second, run 50 calls against a committed escrow fixture through the managed service and query final rows after futures complete. State expected success count explicitly; inspect every unsuccessful exception and accept only documented domain outcomes. These design notes are guidance, not substitute source code: the exact release API and idempotency behavior must be read from current repository source before adding tests.
+
+## Final testing principle
+
+Tests are executable risk statements. Prefer a small number of tests that would fail under a plausible money bug over many tests that merely execute lines. For every release test, name the state invariant, the failure it would detect, the real boundary included, and what remains untested. That discipline makes a test suite useful in code review and makes interview explanations credible.
+
+Keep the CI test command and prerequisites documented beside the code so a failure is reproducible on another machine, not just on the author's laptop.
+
+That habit makes tests maintainable evidence rather than a ritual around a green build.

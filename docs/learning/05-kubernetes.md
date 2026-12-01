@@ -142,3 +142,123 @@ For liveness failure, use a local-only deliberately invalid probe, observe resta
 10. Change readiness path only in disposable local manifest; inspect endpoints/events; restore valid path and wait ready.
 
 </details>
+
+## Scheduling, namespaces and configuration discipline
+
+A cluster scheduler places pods based partly on CPU/memory requests, node capacity, affinity and taints/tolerations. A request is the resource reservation/scheduling signal; it is not necessarily a hard cap. A limit constrains usage, with CPU usually throttled and memory overage commonly resulting in process termination. If backend requests are set too low, nodes can be overcommitted and latency rises; if too high, pods remain Pending despite available actual usage. Resource settings should be derived from load tests and observed distributions, not copied as universal constants.
+
+Namespaces divide names and policy scope, not hard security boundaries by themselves. NetworkPolicy may restrict pod connectivity if the cluster CNI enforces it. ServiceAccounts determine pod API identity; a backend that does not need Kubernetes API access should not receive broad permissions. RBAC should grant least privilege. Image pull secrets, admission policy, TLS and secret encryption need explicit handling. A Kubernetes Secret is base64 encoded in manifests by default, not encrypted merely by encoding; restrict RBAC and configure encryption at rest in the control plane.
+
+ConfigMap and Secret environment variables are generally read when a container starts; changing the object does not necessarily update an existing process environment. A projected volume can update files eventually, but the application must reload them. Rotation therefore needs a rollout/reload mechanism. Avoid putting secrets into command arguments, shell histories, events, crash dumps, or rendered manifests committed to Git.
+
+## Service routing and graceful termination
+
+A ClusterIP Service selects pods by labels and exposes a stable virtual address. The endpoints list reflects readiness. A selector typo can yield a healthy Deployment with a Service that has no endpoints; inspect `kubectl get endpointslices` or the corresponding endpoint resource. Ingress routes HTTP through a controller, but controller-specific annotations and TLS management are implementation-specific. LoadBalancer availability depends on the cluster provider; a local cluster may need a tunnel or port-forward.
+
+During pod termination, Kubernetes marks it terminating and eventually sends a termination signal. Endpoint removal and application shutdown are not instantaneous in every network path. Configure `terminationGracePeriodSeconds`, application graceful shutdown, and a `preStop` hook only when justified; a long sleep is not a substitute for connection draining. The app should stop accepting new work, allow bounded in-flight transactions to finish, close pools, and exit before forced termination. A client may still experience a dropped response after DB commit, so request idempotency remains important.
+
+## Rollout safety and migration choreography
+
+A rolling update can have old and new pods simultaneously. Readiness removes a pod from new routing but does not stop already-running requests. `maxUnavailable: 0` plus `maxSurge: 1` can preserve capacity but requires cluster resources for the extra pod. If the new image never becomes ready, rollout can stall; use progress deadlines and inspect events, image pull errors and probe logs. Rollback restores a prior pod template, not necessarily a compatible database schema or side effects already performed.
+
+Use expand-and-contract migrations. For an example new ledger column: add it nullable/default-compatible; deploy code that can read both old/new representation and write the new field; backfill existing records in bounded batches; verify; deploy code that no longer needs old representation; only later drop old schema. For enum/state changes, old pods may not understand new values during a rolling deployment. Coordinate data writes with version compatibility, not only DDL ordering. The repository currently uses Hibernate `ddl-auto=update`; production migration tooling and migration files are not present in the inspected tree.
+
+A Deployment rollback cannot undo a committed escrow release or Kafka event. Application rollback is code rollback, not business-state rollback. Financial correction requires compensating entries and an audit trail. Release plans should include schema compatibility, event schema compatibility, idempotency behavior and a recovery owner.
+
+## PostgreSQL placement and managed services
+
+A PVC claims storage through the cluster's storage class, but durability depends on the storage provider, replication, snapshots and failure domains. A StatefulSet can recreate a database pod with stable identity and reattach a claim; it does not ensure a correct primary/replica topology, promote a replica safely, protect backups, or restore a consistent point in time. Backups must be tested by restoring into an isolated environment. Persistent disk alone cannot recover accidental deletes or logical corruption.
+
+Managed PostgreSQL is often more reasonable for a student project intended to demonstrate application engineering: it provides a managed patch/backup/failover surface while the application still needs schema migrations, connection limits, TLS, credentials, observability and restore verification. Avoid running a production database in the same small cluster without expertise in storage, operators, failure domains and recovery objectives. A Deployment with three backend pods and one PostgreSQL PVC is not a highly available system.
+
+## HPA and database connection math
+
+If each backend pod has a pool maximum of 20 and HPA scales to 10 replicas, the theoretical backend pool budget alone is 200 connections, before jobs, migrations, monitoring and administrative clients. PostgreSQL `max_connections` is finite and each connection costs resources. Set pool limits with maximum replica count in mind, use a connection proxy when appropriate, and cap HPA scale based on downstream capacity. Autoscaling on CPU can worsen a DB bottleneck: adding pods creates more concurrent queries, increases lock contention, and makes CPU look busier.
+
+HPA metrics are sampled and scaling takes time. It cannot react instantly to a sudden burst and can oscillate if thresholds/behavior are poorly tuned. Queue-based systems may scale on lag, but that requires appropriate metrics adapter and partition capacity. More consumer replicas than partitions cannot increase parallelism. Rate limiting, backpressure and bounded queues protect dependencies while scaling catches up.
+
+## Pod-level incident triage
+
+1. Verify cluster context and namespace before any mutation.
+2. `kubectl get deployment,replicaset,pod,svc -n <namespace>` to compare desired and observed state.
+3. `kubectl describe pod` for scheduling, image pull, probe and OOM events.
+4. `kubectl logs --previous` after restart; correlate app logs with deployment revision.
+5. Check readiness endpoints/service endpoints and network policies before assuming application code is broken.
+6. Check resource metrics and DB connection pool/latency before scaling replicas.
+7. Inspect rollout history and recent image/config changes; rollback only if rollback is compatible with DB and event schemas.
+8. Preserve evidence and communicate customer impact; don't repeatedly delete pods as a debugging strategy.
+
+`kubectl top` depends on metrics-server and can lag. It is useful for a snapshot, not a full profiler. Events expire; capture them during incidents. `kubectl exec` may fail for distroless images; add proper diagnostics/ephemeral debug containers under controlled policy rather than permanently shipping an unnecessary shell.
+
+## Safer local experiments and cleanup
+
+Before experiments, verify `kubectl config current-context` and namespace; use a uniquely named local cluster. Kind/Minikube resources are not the same as a production context. Avoid commands such as `kubectl delete namespace default` or broad label selectors. When a rollout is broken, inspect before undoing; `rollout undo` may restore an old image but not secret/config changes if those are separate objects. After each lab, restore manifests from version control and verify the expected replica count and ready endpoints.
+
+A resource-pressure exercise should use a disposable workload with a tiny memory limit rather than the real backend database or shared cluster. Observe `Last State: Terminated`, reason `OOMKilled`, and restart count; then remove the test workload. Do not create node-wide pressure as a student exercise. A liveness-probe experiment should be brief and local; a bad liveness check can create an intentional restart loop. Restore it immediately, then verify recovery through readiness and rollout status.
+
+## Assessment: reason from desired state
+
+When a pod is Pending, likely causes include insufficient requested resources, node selector/affinity mismatch, unbound PVC, or taints; a restart loop instead suggests process exit, liveness failure, or OOM. `ImagePullBackOff` points to image name/tag/registry authentication/network. `CrashLoopBackOff` is a backoff state, not a root cause. `Ready 0/1` suggests readiness failure and may mean it receives no Service traffic even though the container runs. These conditions have different evidence and fixes; treating all of them as “Kubernetes is broken” misses the useful diagnosis.
+
+## Why Kubernetes does not remove distributed-systems problems
+
+A Service can distribute requests to any ready replica. It does not know that two HTTP requests represent the same business intent. A Deployment can replace a pod while an old network connection is still completing. A readiness transition can happen after a client request has already reached the pod. A node can disappear after the database committed but before the response arrived. Therefore at-least-once request delivery is normal in failure conditions, not an edge case Kubernetes can “solve.” Durable idempotency keys, transaction boundaries and database constraints remain necessary.
+
+Likewise, pod rescheduling does not imply a background job runs once. If every replica starts the same scheduler, each may trigger the same expiry scan. The current repository has scheduled escrow-related code; when scaling it, examine scheduler coordination and database claiming semantics directly. A leader-election or distributed scheduler can reduce duplicate work, but each job must remain safe if duplicated or interrupted. A Kubernetes CronJob can also retry jobs; configure concurrency policy and idempotency rather than assuming a single execution.
+
+## More interview depth
+
+**Why separate startup probe from liveness?** A slow but healthy application should receive time to initialize without liveness killing it before it can start. Once startup succeeds, liveness can detect a later stuck process. Readiness separately decides traffic eligibility throughout. **Can a readiness probe block a rollout?** Yes: new replicas never become ready, and progress deadline may be exceeded. That protects traffic from an unready version but requires operators to inspect why.
+
+**What does `maxUnavailable: 0` guarantee?** It tells the Deployment controller not to intentionally reduce available replicas below the desired count during the rolling update, assuming availability is computed through readiness. It cannot guarantee the cluster has resources for surge pods, that existing pods remain healthy, or that dependencies can handle doubled load.
+
+**How do you deploy schema changes with old/new pods?** Expand schema first, make new code compatible with old representation, roll out, backfill and verify, then contract only after old code is gone and rollback window is understood. A database rollback is not always safe or possible; forward-fix and backup restoration are separate strategies.
+
+**Why can a pod be Running but unavailable?** Container process is alive, but readiness may fail, the Service selector may be wrong, or networking may be blocked. Running is a lifecycle phase, not proof of user request success.
+
+**How do you limit blast radius?** Namespaces plus RBAC/network policy/resource quotas, least-privilege service accounts, progressive rollout, bounded resource requests, and safe dependency timeouts all help. None replaces application-level authorization or database controls.
+
+## Configuration examples: service and secret references
+
+A backend Service typically selects pods with the same stable label declared in the Deployment template and exposes the application port inside the cluster. The selector must match exactly. An illustrative service is:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: revertpay-backend
+spec:
+  selector:
+    app: revertpay-backend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+  type: ClusterIP
+```
+
+This routes only to ready endpoints and is internal by default. External HTTP access needs an Ingress controller or load balancer appropriate to the cluster. Do not expose PostgreSQL publicly just to make local debugging convenient.
+
+A Secret reference can inject configuration values by key, but the Secret object must be created and protected separately. Do not paste base64 “encoded” secrets into committed YAML and call them encrypted. For local labs, create a throwaway Secret and delete it after confirming cluster context; production should use a managed secret workflow and rotation policy. The application currently reads datasource and JWT environment placeholders from properties, but exact deployment variable names must align with Spring property binding and be verified at startup.
+
+A valid manifest should be rendered and reviewed before apply. Use `kubectl diff -f ...` where supported, and inspect the namespace/context. Apply a narrow file rather than a broad directory containing unknown resources. Observe the rollout until ready, then verify service endpoints and execute a harmless health request. Rollback plans should include both application revision and configuration/schema consequences.
+
+## Chapter wrap-up: availability is a measured outcome
+
+A production readiness review should include deployment health, stable Service endpoints, realistic resource requests, graceful termination, dependency timeout behavior, PostgreSQL capacity, backup/restore evidence, schema migration compatibility, and alerts that reach an owner. Replica count alone is not an availability objective. Define recovery time and recovery point expectations, then test the mechanisms that meet them. For this repository, those deployment controls are future work: no Kubernetes resources or container build are present, and the course's YAML is an instructional starting point requiring validation against the chosen cluster and actual application health endpoints.
+
+## Final Kubernetes principle
+
+Kubernetes provides process orchestration and traffic eligibility signals. It can replace a failed pod, but the request that pod was handling may have an ambiguous outcome. Preserve operation identity across retries, make state transitions atomic, and keep health signaling truthful. When an incident occurs, inspect the reconciliation state and the application/database state separately; “pod healthy” and “escrow correct” are different assertions.
+
+For a student portfolio, a local cluster deployment is evidence of learning and repeatability, not proof of production operations. Say what cluster you ran, what failure you injected, and what the observed controller did; avoid claims such as highly available unless storage, database failover and recovery have actually been exercised.
+
+## Cluster reliability versus application reliability
+
+Node failure can evict several pods at once; three replicas placed on one node are not three independent failure domains. Anti-affinity or topology spread constraints can distribute replicas, but may leave pods Pending if the cluster lacks capacity. PodDisruptionBudgets can limit voluntary disruptions during maintenance, but do not prevent involuntary node failures and should not be used to block urgent repair indefinitely. Availability planning includes zones, spare capacity, dependency placement and controlled maintenance.
+
+A readiness probe that checks only whether the JVM answers may route traffic before the database pool is initialized. A readiness probe that checks every dependency can mark all pods unavailable during a downstream outage. Define readiness based on the pod's ability to serve its class of requests and the fallback policy. Consider separate health endpoints/health groups for liveness and readiness, and ensure probe timeouts/frequencies do not create a thundering herd against PostgreSQL.
+
+HPA and rollout interact: a rollout creates surge pods while HPA may also increase desired replicas. Budget node resources and database connections for the combined maximum. Capacity tests should include the deployment transition, not only steady-state replica count. For RevertPay, a release path remains protected by database invariants during the period when old/new pods coexist; deployment mechanics cannot replace that protection.
+
+A pod's green status is one signal; reconcile it with endpoint readiness, request success, DB health and business invariants.

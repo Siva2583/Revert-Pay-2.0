@@ -122,3 +122,87 @@ Inspect `INFO`, `SLOWLOG`, latency, memory/evictions, key TTL, connection pool s
 10. Permit DB-serialized work if capacity is safe, otherwise reject transiently; never skip DB locking/constraints.
 
 </details>
+
+## A proposed lock protocol and its boundaries
+
+A lock protocol is more than “set a key, run code, delete key.” It needs a key namespace, owner token, acquisition timeout, lease duration, busy behavior, release semantics, observability, and a defined interaction with the database. For escrow 42, the lock name should identify the resource and operation (`revertpay:escrow:42:release`) rather than the user alone. A refund operation might have a different business key or deliberately share a broader escrow lock, depending on whether release/refund must serialize together. That decision follows the invariant, not convenience.
+
+Acquisition outcomes need distinct handling: acquired; already held (another request is working); Redis unreachable; command timed out with uncertain result. The last case is subtle: a timed-out client cannot know whether Redis executed `SET` but its response was lost. It must not assume success and run unguarded. A safe implementation may attempt a token-checked read or simply return a retryable response and let TTL clean up; it still relies on database protection. On release, a network timeout leaves uncertainty, but owner-token comparison prevents deleting another owner's key.
+
+The lock should be acquired before entering a long database transaction where possible, but lock acquisition itself does not guarantee the transaction begins immediately. If the lock is held while waiting for a DB connection, lease time is consumed. Conversely, acquiring inside an open transaction can hold DB resources while waiting for Redis. Keep the sequence bounded and monitor both Redis acquisition latency and DB pool wait. Avoid holding either resource while performing slow email, HTTP, or Kafka calls.
+
+A Redis lease and database lock form layered mechanisms with different lifetimes. Once the PostgreSQL transaction has successfully locked the escrow row, another transaction attempting the same row waits regardless of Redis. If Redis lease expires during the DB transaction, a second pod may obtain the Redis key but still blocks on PostgreSQL. When the first transaction commits, the second must reload and see the terminal state, then stop before posting ledger entries. The recheck-after-lock is essential; checking state before acquiring the lock is a classic time-of-check/time-of-use race.
+
+## Atomic counter and rate-limit design detail
+
+For a fixed window, derive a key using a time bucket, increment it atomically, set expiry only on the first increment, and return the current count. A Lua script can perform both counter increment and first-time expiry in one Redis command. If the script errors after increment, understand whether partial command effects are possible; Redis scripts execute atomically with respect to other commands, but runtime errors do not generally provide SQL-style rollback of prior writes. Keep scripts short, validate inputs before mutation, and test error behavior.
+
+A token bucket can store token balance and last-refill time. On each request, compute elapsed time, refill up to capacity, consume one token if available, and persist updated state atomically. Time source and numeric precision matter; server-side time reduces client clock skew, though Redis cluster deployments and failover still have operational assumptions. A sliding-window log stores timestamps and prunes expired members but costs memory proportional to requests. A sliding counter combines current and previous buckets for a lower-cost approximation. There is no single best algorithm: login abuse, expensive funding requests, and ordinary reads have different fairness and burst requirements.
+
+A per-IP limiter can punish users behind a shared carrier NAT; per-account limits can be abused to target a victim. Combine dimensions, consider progressive challenge/backoff, and avoid exposing whether a sensitive account exists. Use a documented response shape and status. Rate limit before expensive work where possible, but only after enough trusted identity is established. A request rejected with 429 should not mutate escrow or create ledger entries; assert that in tests.
+
+## Cache consistency choices
+
+Cache-aside invalidation after commit has a race: request A reads old DB value, request B commits a new value and deletes cache, then A writes its old value into the now-empty cache. Mitigations include versioned cache entries, write-through/update strategies, short TTLs, or accepting bounded staleness for presentation data. For financial authorization, none of these make a cache authoritative. A cached balance can be shown as a display hint only if clearly reconciled, never used to decide whether a debit is allowed.
+
+Cache stampedes can also amplify a DB outage: one hot key expires, hundreds of requests simultaneously query PostgreSQL. Add TTL jitter to spread expirations, request coalescing per key, bounded stale reads for noncritical display data, or precomputation. Do not apply stale-while-revalidate to an escrow state transition decision. Cache invalidation must account for all write paths, including scheduled expiry, administrative correction, and future event consumers. If one path forgets invalidation, behavior becomes inconsistent and hard to reproduce.
+
+## Redis availability, durability and topology
+
+Redis can be standalone, replicated with Sentinel-style failover, or clustered; each topology has different failure and key-placement semantics. Replication is commonly asynchronous, so an acknowledged write may not be present on a newly promoted replica under some failures. Persistence configuration determines recovery point and latency. A lock/rate counter may tolerate loss differently from a session or durable workflow state. Do not infer “Redis is durable” from having a replica, or “Redis is volatile” from in-memory storage alone—inspect the actual persistence and failover policy.
+
+Clustered Redis uses hash slots. Multi-key atomic operations/scripts may require all keys to occupy a compatible slot; design key names with hash tags only when needed and understand the hotspot trade-off. A single hot escrow lock key is naturally localized, but global counters can become hot. Connection pools, DNS discovery, TLS, authentication, ACL permissions, memory limits and eviction policy are production concerns. Evicting a lock key early can break coordination; use a deliberate no-eviction or isolated deployment policy for correctness-sensitive lock keys, but memory exhaustion then causes write failures. This again demonstrates why Redis cannot be the sole correctness barrier.
+
+## Failure matrix for RevertPay decisions
+
+| Feature | Redis unavailable/uncertain | Safe default to consider | Durable guard |
+|---|---|---|---|
+| Release coordination lock | Could be lock contention or network ambiguity | bounded retry/reject, or DB-protected fallback only if capacity supports it | PostgreSQL row lock, state validation, constraints |
+| Login limiter | Abuse controls unavailable | often fail closed or use a conservative local fallback; avoid account-lockout DoS | authentication policy and monitoring |
+| Public catalog cache | Cache miss/service outage | fail open to DB with load controls | database read availability |
+| Escrow balance display | Cached value may be stale | show clearly stale/non-authoritative data or read DB | PostgreSQL ledger/account transaction |
+| Session/revocation metadata | Depends on token revocation policy | explicit fail closed/open decision | signed token expiry and authoritative revocation model |
+
+“Fail open” does not mean ignore all errors; it means the request proceeds without that optional gate. “Fail closed” means reject when the dependency cannot establish permission. Both need bounded timeouts, user-facing retry semantics, metrics, and a fallback capacity plan. If every Redis timeout waits 30 seconds, the application thread pool can exhaust before the fallback is chosen.
+
+## Operational metrics and alerting
+
+Track operation-level lock acquisition success, contention, timeout, duration, lease-expiry suspicion, and compare-delete result. Avoid high-cardinality metric labels containing arbitrary escrow IDs; put a correlation identifier in structured logs/traces instead. Alert on sustained latency, Redis memory pressure/evictions, connection failures, and rate-limit rejection shifts. For a lock, a high acquisition success rate alone says little about stale holders; correlate with DB lock waits and business invariant checks. Keep token values out of logs; even if random, they are temporary capabilities.
+
+A Redis outage drill should state expected user experience before execution: should a release be rejected with a retryable response, or proceed via DB-only locking? Verify the DB pool can handle the fallback load. Inject network failure, measure timeout behavior, ensure request threads recover, and confirm no duplicate ledger records. Restore Redis and verify stale keys age out; do not clear all application keys as a recovery shortcut.
+
+## Suggested Redis assessment extensions
+
+For the first practical challenge, enumerate the lock state machine: absent → acquired(token A, expiry) → expired → acquired(token B) → A's stale release attempt must be a no-op. For the second, choose one endpoint and write a policy table describing Redis available, Redis slow, Redis unavailable, DB unavailable, and duplicate HTTP retry. A robust answer distinguishes abuse-control availability from financial correctness, and explains what observable metric would reveal each case.
+
+## Script correctness, cluster retries and correctness testing
+
+Lua release scripts should check argument count and key type assumptions, return a clear numeric result, and avoid deleting when the token differs. Keep scripts versioned/centralized so a future change is reviewed like application logic. A client timeout during `EVAL` has the same uncertain-outcome problem as a timeout during `SET`: the command may have run and the reply may be lost. The script's idempotent compare-delete behavior makes retry safer than an unconditional delete, but lock acquisition needs a fresh token and a clear policy for ambiguous success. Observe acquisition using a unique operation correlation ID, not by logging the secret token itself.
+
+In Redis Cluster, a script touching multiple keys may require them to share a hash slot. If a lock operation needs a separate metadata key, use a deliberate hash-tag scheme and check the actual topology requirements. Do not add a global shared counter to every request if it serializes a high-volume path. For a distributed rate limit, atomic scripts need server-side time or a consistent time strategy; clients with skewed clocks can create incorrect window behavior.
+
+A lock correctness test should exercise the protocol against real Redis, not mock `StringRedisTemplate` and assert a `setIfAbsent` call. Test competing acquisition, expiry, owner-mismatch release, matching release, Redis unavailable timeout, and behavior when operation exceeds lease. Then run the escrow invariant against PostgreSQL with Redis enabled and disabled/faulted. The latter demonstrates database fallback behavior. A test of a lock helper alone does not prove the calling service uses it on every release path; verify wiring and all entry points, including scheduled jobs and administrative actions.
+
+## A rate-limit example with a safe test boundary
+
+A proposed test can use a disposable Redis container, issue N requests under a fixed key and verify the first allowed count and subsequent rejection. Ensure tests use unique keys and clean them up. To test expiry, use a short TTL in the test and wait with a bounded polling condition, not a large sleep. This validates Redis command semantics, not fairness under multi-node failover or clock skew. API-level tests should assert 429 and `Retry-After` policy while checking there was no escrow state/ledger mutation.
+
+For login, a distributed counter must avoid storing plaintext passwords or sensitive credentials in key names. Use a stable, privacy-preserving account identifier or keyed hash and a separate network dimension; carefully handle account-enumeration behavior. For escrow release, idempotency and state validation must run independently of the limiter. If retry-after is returned, clients should reuse the idempotency key, not mint a new operation identity on each retry.
+
+## Decision exercise: should RevertPay add Redis now?
+
+Ask what observed problem Redis solves. If PostgreSQL row locking already serializes release safely and traffic is small, Redis may add another dependency without measurable benefit. If many pods spend significant time contending on the same key, a lease can reduce wasted database work, but it introduces TTL, deployment, alerting, outage fallback and security work. Benchmark contention first, measure DB lock waits, then compare DB-only behavior with a Redis coordination layer. Keep the DB guard in both variants and compare correctness as well as throughput. Technology adoption should follow evidence, not a diagram that looks more “production.”
+
+## Chapter wrap-up: implementation gate
+
+Before introducing Redis to this repository, write a design note that answers: which exact requests acquire the lock; which lock key serializes release with refund; what happens on acquisition timeout; how long the lease is based on measured latency; how renewal is made safe; how a stale owner is fenced or neutralized; which database lock remains authoritative; how scheduled and HTTP paths share the rule; which Redis topology/persistence/eviction policy is selected; and what dashboards reveal lock contention and outage. If these questions do not have answers, adding a lock class is premature. The smallest responsible next step may instead be a PostgreSQL concurrency test and a measured query/lock-wait profile.
+
+## Final Redis principle
+
+Treat every coordination command as a protocol running over an unreliable network. A timeout is an unknown outcome, a TTL is a lease rather than a process kill, and a successful Redis write is not a PostgreSQL commit. Redis is valuable when its data model and latency solve a measured problem; it is dangerous when the team silently promotes an ephemeral key into the only authority for money movement.
+
+When Redis is added, test against a disposable real Redis service and include an outage case. A mocked Redis client cannot expose server TTL behavior, script semantics, connection timeout behavior, or failover uncertainty. Keep the database invariant test independent so the system's essential correctness is still demonstrated without a cache/lock service.
+
+Include the lock's busy response in the API contract: retryable conflict versus wait-with-timeout should be deliberate, bounded and observable. Do not let clients spin in immediate retries and amplify lock contention.
+
+Trace release failures with a correlation ID across the Redis attempt and PostgreSQL transaction; never expose the raw lock capability in logs.

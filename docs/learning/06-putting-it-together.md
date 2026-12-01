@@ -142,3 +142,34 @@ Read `06-putting-it-together.md` and revisit diagrams. Run one chosen incident d
 10. Cite exact classes/tests and clearly label absent systems as future design.
 
 </details>
+
+## Daily self-assessment question bank
+
+Use these after the day's lab, not as a substitute for doing it. Answers should be spoken aloud and tied to evidence, including the limits of that evidence.
+
+| Day | Five questions |
+|---|---|
+| 1 | What behavior is a unit test isolating? Why is the escrow entity real in this test? What does the mocked transition logger hide? How is `assertThrows` used? What is the smallest meaningful assertion for a legal transition? |
+| 2 | What is the difference between a stub and a mock? When is `ArgumentCaptor` clearer than inline verification? Why can spies be risky? Which invalid transition is explicitly rejected? How would you prove rejection produced no audit call? |
+| 3 | What beans does a JPA slice intentionally omit? Why does a full context take longer? Does a rollback-after-test prove production rollback? When does `@WebMvcTest` need extra security configuration? How would you test an unauthenticated release request? |
+| 4 | Which PostgreSQL behavior is H2 least able to represent faithfully for this case? What determines container lifetime? Why do worker threads need committed fixtures? What does a PostgreSQL container not prove about production? How would you capture SQLSTATE on failure? |
+| 5 | What does each latch coordinate? What does a future expose that a shared counter does not? How many successes should occur? What exact ledger invariant is checked? Why is one JVM not a distributed-lock test? |
+| 6 | What makes two idempotency requests semantically identical? Why hash canonical request fields? Which actor is allowed to release? How do you observe rollback after commit boundary? What does a broad runtime catch conceal? |
+| 7 | What is image versus container? Why copy the POM before source? Which files belong in `.dockerignore`? Why is the build context a security boundary? Why must Java 25 compatibility be verified in the builder image? |
+| 8 | What address does `localhost` mean inside a container? What does a Compose volume preserve? How does health differ from process state? What happens when PostgreSQL is stopped during a request? Why is `down -v` destructive? |
+| 9 | Why is a Redis command fast but not free? What does `NX` do? Why does `PX` matter? What does a TTL fail to guarantee? Which database invariant still protects release? |
+| 10 | Why must release compare owner tokens? What is the stale-owner race? What is fencing? Which limiter might fail closed and why? What does Redis outage fallback do to DB connection capacity? |
+| 11 | What is a partition offset? Why key by escrow ID? What ordering is not guaranteed? What breaks in DB-first dual write? Why does producer idempotence not protect a consumer side effect? |
+| 12 | What does outbox commit atomically with escrow state? What does `SKIP LOCKED` allow two relays to do? How can duplicate publish happen? Why is dedupe in the effect transaction? Who owns DLT replay? |
+| 13 | Which object recreates a deleted pod? What is readiness behavior? What is liveness behavior? What does a PVC provide and not provide? Why can HPA overload PostgreSQL? |
+| 14 | What evidence would you preserve in a duplicate-credit incident? How do you identify a poison-message stall? What distinguishes OOMKilled from Java heap OOM? What does a healthy restart fail to prove? Which claims about this repository are actual versus proposed? |
+
+## Capstone exercise: design a release pathway by invariants
+
+Write the invariant before choosing technology: “For one escrow, the transition from SHIPPED to RELEASED can be committed at most once, and its monetary ledger effects reconcile exactly to the escrow amount.” Then draw the transaction boundary. Identify the row(s) that must be locked and the uniqueness constraints needed. Define authorization inputs and idempotency behavior. Decide whether a Redis lease adds enough value to justify its outage mode and operational cost. If events are required, write the outbox record in the same DB transaction and describe what the consumer dedupes. Finally, specify measurable evidence: release success count, ledger reconciliation query, DB lock wait, outbox age, consumer lag, pod readiness and OOM restart count.
+
+For each failure point—before DB transaction, after acquiring lock, during DB writes, after DB commit but before HTTP response, after outbox publish but before marking, during consumer DB effect, after consumer commit before offset commit—state what the caller sees, what durable state exists, what retry occurs, and which idempotency boundary absorbs it. If any answer is “we restart it,” identify why that restart is safe and how the operation is resumed.
+
+## Limitations and how to keep learning honestly
+
+This course is based on the repository state inspected during its preparation, not a claim that every test is passing or that the sample infrastructure has been deployed. Infrastructure chapters use proposed manifests/commands because the corresponding integrations are absent. Before implementation, verify current Spring Boot, Spring Kafka, Testcontainers, Redis, base image, Kafka broker and Kubernetes versions against their official version-specific documentation. Run all commands only in disposable local environments first. The course does not replace review of PCI/security obligations, threat modeling, financial reconciliation requirements, operational runbooks, or professional production readiness review.

@@ -142,3 +142,65 @@ Containers standardize userspace and packaging, not the host kernel, CPU archite
 10. Use an explicitly named local volume, verify data is disposable, avoid `down -v` on valuable data, and explain backup limitations.
 
 </details>
+
+## A careful image build workflow for this exact Maven layout
+
+The Maven project root is `backend/`, not repository root, and the Maven wrapper is at repository root (`mvnw`, `mvnw.cmd`). That distinction affects both build context and copy paths. If the Dockerfile lives in `backend/`, `docker build -f backend/Dockerfile backend` makes `backend/` the context and permits `COPY pom.xml` and `COPY src`. If the build context is repository root, the Dockerfile needs `COPY backend/pom.xml` and `COPY backend/src`; choose one model and keep it consistent. A Dockerfile cannot copy parent paths outside its build context.
+
+Before building, run the same Maven package command locally or in CI and inspect `backend/target` to confirm exactly which jar is created. The current POM declares Spring Boot packaging plugin and Java 25. A container build stage should use a Maven/JDK combination that supports Java 25. If the current chosen base tag is unavailable or its Maven version is incompatible, select a verified tag rather than lowering the Java target silently. Pin a digest for release reproducibility; moving tags such as `latest` can change content unexpectedly.
+
+A production pipeline can separate dependency resolution from compilation by first copying the POM and any Maven settings that are safe to include, then resolving dependencies, then copying source. Never copy a credentials-bearing Maven settings file into the final image. BuildKit cache mounts can cache the Maven repository between builds without embedding it in an image layer. Verify the final artifact with `docker image inspect`, inspect layers for accidental secrets, and run the image as its non-root UID. Layer caching is an optimization: cache misses must not change build correctness.
+
+The proposed Dockerfile earlier uses `useradd`, which is not available in every minimal JRE base image. That sample is therefore only valid for a base that includes the account-management utility; choose a compatible image or use an image-supported numeric `USER` and prepare filesystem ownership in the build stage. This is exactly why proposed Dockerfiles must be built and tested rather than treated as universal recipes. Likewise, `EXPOSE 8080` documents a port but does not publish it, and the repository's server port has not been explicitly configured in `application.properties` (Spring Boot's conventional default is 8080, but verify any deployment override).
+
+## Container networking: three different addresses
+
+There are three contexts to distinguish: a process inside a container, another container on a Docker network, and the host machine. Inside the backend, `localhost` is the backend container. From a Compose backend service, PostgreSQL's address is normally `db:5432`. From a host-based SQL client, the address is `localhost:5432` (or whichever host port was mapped). In Kubernetes, a service DNS name such as `postgres.default.svc` is used inside the cluster; host access is typically via a controlled port-forward or managed endpoint. A URL can be syntactically valid yet point at the wrong network namespace.
+
+Published ports expose a service outside its container. Mapping `5432:5432` means host port 5432 to container port 5432; it does not mean other Compose services need that mapping to connect. Avoid publishing databases on shared or public interfaces. On developer laptops, binding to `127.0.0.1:5432:5432` can limit host exposure when supported. Firewall rules and cloud security groups remain separate controls.
+
+## Compose readiness and dependency behavior in practice
+
+Compose starts containers; it does not guarantee the Java app's schema, credentials or network are valid. A database healthcheck should use the database's own readiness command. The backend should still use bounded connection retries/backoff because a healthcheck can become healthy after the app's first attempt has already failed, and dependencies can later restart. Avoid infinite tight retry loops that flood logs and consume CPU. A failed dependency should produce a clear readiness/diagnostic signal and a controlled response to callers.
+
+A service dependency graph can also be cyclic or misleading. The database should not depend on the backend; healthcheck should not call a backend endpoint that itself requires a healthy database unless the implications are deliberate. Application readiness is useful for routing; process liveness should remain independent of transient DB reachability. Compose's `depends_on` health condition is an orchestration convenience, not a substitute for robust startup behavior.
+
+Volumes have different semantics: a named volume is managed storage that outlives the container; a bind mount maps a host path and is useful for source-code development but can have Windows filesystem performance/permission quirks. A container's writable layer is ephemeral and disappears when that container is removed. Persisting PostgreSQL data in a named volume avoids data loss from container recreation, but it is not a backup: disk failure, accidental volume deletion, corruption, and destructive migrations still require backups and restore testing.
+
+## Secrets, configuration, and image inspection
+
+The checked-in `.env.example` contains placeholder values; `.gitignore` excludes `.env` and `.env.*`, except `.env.example`. Keep the actual local `.env` untracked. A `.dockerignore` must independently exclude secrets: Git ignore rules do not control Docker's build context. A secret accidentally copied into a layer can remain recoverable from image history even if a later layer deletes it. Rotate any credential that was ever built into or pushed with an image; deleting the current tag does not guarantee all registry caches are purged.
+
+Use environment-specific configuration at runtime, but do not print the full environment in diagnostic output. `docker inspect` may reveal configured environment values to users with Docker-daemon access; Docker access is privileged. For production, use the platform's secret injection and access controls. `.env` is a local convenience, not encrypted vault storage. The repository's `JWT_SECRET` must be a properly random secret in deployment, not the example placeholder; a weak secret can undermine token validation even if containers are perfectly isolated.
+
+## Reproducibility and supply-chain concerns
+
+Pin base images by version and ideally digest, review OS/runtime updates, scan dependencies and images, and rebuild regularly for security fixes. Pinning forever is not security: reproducibility needs a controlled update process. Generate an SBOM and retain image provenance in mature CI. Do not run package managers as root in the final runtime image. Drop Linux capabilities and run read-only where the app permits. A tiny distroless image reduces shell-based debugging options; that is a trade-off, not automatically superior. Keep operational diagnostics available through logs/metrics rather than relying on an interactive shell inside production containers.
+
+## Additional safe break/fix experiments
+
+**Prerequisite:** proposed Compose assets and disposable local PostgreSQL. Before each experiment, verify `docker context show` and `docker compose ps`; these commands can target a remote Docker context.
+
+1. **Backend cannot resolve DB:** temporarily set the local backend URL host to a deliberately nonexistent Compose service. Start backend and inspect logs. Expected: DNS/connection failure, not a database authentication error. Restore `db` in the URL and restart/recreate. Clean up by restoring the exact original config; do not commit the broken value.
+2. **Bad credentials:** change only the disposable app password so the DB responds but authentication fails. Expected: PostgreSQL authentication error. Restore matching values on both services. This distinguishes network reachability from credentials.
+3. **Container process exits:** override the entrypoint with a command that exits in a throwaway test service. `docker compose ps -a` shows exited state and logs show the command's output. Remove the override and recreate. Do not alter production service definitions.
+4. **Healthcheck failure:** use a false health command on the lab database and inspect status. The process may still be running; `unhealthy` is a status, not necessarily a restart. Restore and wait for health to recover.
+5. **Volume persistence:** insert a disposable marker row, use `docker compose down` (without `-v`), start again, and verify the row remains. Only after confirming the data is disposable may you explicitly remove the named volume; doing so demonstrates irreversible local data loss. Never use volume deletion as routine cleanup when contents matter.
+
+For each experiment capture the command, exact service status, relevant log line, and a one-sentence boundary: “this showed DNS failure is different from authentication failure”; avoid claiming a complete resilience guarantee from a single local failure injection.
+
+## Docker incident triage order
+
+Start from the state, not assumptions: `docker compose ps -a`; identify the expected service and exit code; inspect `docker compose logs --tail 200 <service>`; inspect configuration using `docker compose config` but redact secrets; inspect health and exit metadata with `docker inspect`; inspect resource consumption with `docker stats`; check host port conflicts; then test dependency DNS from a disposable diagnostic container on the same network. Change one variable at a time. If a container is restarting, capture previous logs before another restart overwrites useful evidence. If a container runs but app does not respond, check listening port, bind address (`0.0.0.0` inside container), published mapping, and application readiness independently.
+
+## Container lifecycle and graceful application behavior
+
+A container is not a lightweight virtual machine with a full init system; its configured main process is the lifecycle anchor. If that process exits, the container exits. The process should handle termination signals and stop accepting work cleanly. For a Spring Boot service, graceful shutdown behavior depends on Spring version/configuration and server settings; verify it rather than assuming Docker waits for every request. Configure a stop timeout long enough for bounded in-flight work, but do not let shutdown hang forever. An abrupt `docker kill` is useful for crash-window testing precisely because graceful shutdown is bypassed.
+
+A container restart policy can bring back an exited process, but a bad password or missing secret will produce a loop. Restart loops are not resilience if every restart repeats the same deterministic failure. Use restart policies with health/alerting and clear logs. Compose `restart: unless-stopped` is convenient for local services; production restart strategy belongs to the orchestrator and should be coupled with readiness and backoff.
+
+Before sharing an image, verify it contains no `.env`, test credentials, private keys, local database files or unnecessary build artifacts. Run `docker history --no-trunc <image>` and inspect image contents where possible. Scan the image and dependencies. If a secret appears in an image layer, treat it as exposed and rotate it—removing the text in a later layer does not erase earlier layer bytes.
+
+## Lab exit criteria
+
+A good local image lab ends with more than “container is up.” Record the image tag/digest, Java runtime version, application startup log, DB connectivity result, health/readiness behavior if implemented, container UID, image size, and how configuration was injected. Then recreate the container without deleting the named DB volume and verify expected persistence. Finally, remove only disposable resources and confirm the working tree contains no real `.env` or generated secrets. These checks turn a one-off laptop success into a repeatable experiment.
