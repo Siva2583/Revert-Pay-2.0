@@ -4,6 +4,7 @@ import com.revertpay.dto.DisputeRequest;
 import com.revertpay.dto.DisputeResolutionRequest;
 import com.revertpay.dto.DisputeSellerResponse;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -50,7 +51,7 @@ public class DisputeController {
     public void respondToDispute(
             @PathVariable Long disputeId,
             HttpServletRequest req,
-            @RequestBody DisputeSellerResponse res
+            @RequestBody @Valid DisputeSellerResponse res
     ) {
         String token = extractBearerToken(req);
 
@@ -61,7 +62,7 @@ public class DisputeController {
     public void raiseDispute(
             @PathVariable Long id,
             HttpServletRequest req,
-            @RequestBody DisputeRequest request
+            @RequestBody @Valid DisputeRequest request
     ) {
         String token = extractBearerToken(req);
 
