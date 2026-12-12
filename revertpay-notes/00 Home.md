@@ -30,6 +30,7 @@
 | [[Phase 12 - Failure Scenarios]] | 12 production drills with detection and fixes |
 | [[Phase 13 - Production Readiness and Tech Deep Dive]] | Redis, Kafka, Docker, Kubernetes — verified status + concepts |
 | [[Phase 14 - Defence Interview]] | L1–L6 question bank with model answers |
+| [[Phase 15 - Resume Claim Verification]] | **Every resume claim mapped to a test** + the rewritten resume block |
 | [[Revision Sheet]] | Cheat tables |
 | [[Weakness Register]] | Severity-ranked defect list from the code audit |
 
