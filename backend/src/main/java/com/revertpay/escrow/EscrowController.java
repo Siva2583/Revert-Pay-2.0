@@ -4,8 +4,10 @@ import com.revertpay.dto.EscrowInitiateRequest;
 import com.revertpay.dto.EscrowInitiateResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 
@@ -27,7 +29,8 @@ public class EscrowController {
         String authHeader = req.getHeader("Authorization");
 
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            throw new RuntimeException("Missing Authorization header!!");
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Missing Authorization header");
         }
 
         String token = authHeader.substring(7);
@@ -48,7 +51,8 @@ public class EscrowController {
         String authHeader = req.getHeader("Authorization");
 
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            throw new RuntimeException("Missing Authorization header!!");
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Missing Authorization header");
         }
 
         String token = authHeader.substring(7);
@@ -122,7 +126,7 @@ public class EscrowController {
         String idempotencyKey = request.getHeader("Idempotency-Key");
 
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new RuntimeException("Idempotency-Key header missing");
+            throw new IllegalArgumentException("Idempotency-Key header missing");
         }
 
         return escrowService.transactionRequest(
@@ -134,7 +138,8 @@ public class EscrowController {
         String authHeader = request.getHeader("Authorization");
 
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            throw new RuntimeException("Authorization token missing");
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Authorization token missing");
         }
 
         return authHeader.substring(7);

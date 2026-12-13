@@ -18,7 +18,14 @@ public interface EscrowRepository extends JpaRepository<EscrowTransaction,Long> 
     List<EscrowTransaction> findByBuyerId(Long buyerId);
 
     List<EscrowTransaction> findBySellerId(Long sellerId);
-    EscrowTransaction findById(long escrowId);
+
+    // NOTE: do NOT add `EscrowTransaction findById(long escrowId);` here.
+    // It shadows JpaRepository's `Optional<EscrowTransaction> findById(Long)` with a
+    // primitive-long overload, and Java then picks the overload from the *static type*
+    // of the argument: a `long` literal binds to the raw-entity version (which returns
+    // null instead of an empty Optional), while a declared `Long` binds to the Optional.
+    // Every call site in this codebase uses .orElseThrow()/.map() and therefore needs the
+    // Optional overload; the extra one only creates a null-returning trap.
     List<EscrowTransaction> findByStatus(EscrowStatus status);
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT e FROM EscrowTransaction e WHERE e.id = :id")
