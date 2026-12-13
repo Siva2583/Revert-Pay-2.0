@@ -16,7 +16,7 @@ public interface LedgerEntryRepository
     List<LedgerEntry> findByReferenceIdOrderByCreatedAtAsc(@Param("referenceId") long referenceId);
 
     //List<LedgerEntry> findByReferenceIdOrderByCreatedAtAsc(long referenceId);
-
+//just like to calcutate balance of account!!
     @Query("""
     SELECT COALESCE(
         SUM(
