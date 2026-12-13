@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -125,19 +126,24 @@ class EscrowInitiateIdempotencyTest {
     }
 
     /**
-     * A request that omits the key must be rejected as a bad request, not as a 500.
-     * (The current controller throws a bare RuntimeException here, which is itself a
-     * defect; this test documents the intended contract.)
+     * A request that omits the key must be rejected as 400. The controller throws
+     * IllegalArgumentException, which handleIllegalArgument maps to BAD_REQUEST.
+     * (Before the fix it threw a bare RuntimeException, which the catch-all turned
+     * into a 500 — a client mistake reported as a server fault.)
      */
     @Test
-    @DisplayName("missing Idempotency-Key is rejected before reaching the service")
+    @DisplayName("missing Idempotency-Key is rejected with 400 before reaching the service")
     void missingKeyIsRejected() throws Exception {
 
         mockMvc.perform(post("/api/escrow/initiate")
                         .header("Authorization", "Bearer test-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(BODY))
-                .andExpect(status().is5xxServerError());   // documents today's (wrong) 500
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message")
+                        .value("Idempotency-Key header missing"));
+
+        verifyNoInteractions(escrowService);
     }
 
     /**
