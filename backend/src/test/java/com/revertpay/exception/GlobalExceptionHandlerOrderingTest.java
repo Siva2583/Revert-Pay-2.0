@@ -136,4 +136,29 @@ class GlobalExceptionHandlerOrderingTest {
                 .containsEntry("message", "An unexpected error occurred")
                 .doesNotContainValue(org.hamcrest.Matchers.containsString("hunter2"));
     }
+
+    @Test
+    @DisplayName("a service-thrown AccessDeniedException is a 403, not a 500")
+    void accessDeniedIsForbidden() {
+        ResponseEntity<Map<String, Object>> response = handler.handleAccessDenied(
+                new org.springframework.security.access.AccessDeniedException(
+                        "Only the buyer can raise a dispute"),
+                request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(bodyOf(response))
+                .containsEntry("status", 403)
+                .containsEntry("message", "Only the buyer can raise a dispute");
+    }
+
+    @Test
+    @DisplayName("AccessDeniedException with a null message still returns a usable body")
+    void accessDeniedWithNullMessageIsSafe() {
+        ResponseEntity<Map<String, Object>> response = handler.handleAccessDenied(
+                new org.springframework.security.access.AccessDeniedException(null),
+                request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(bodyOf(response)).containsEntry("message", "Access denied");
+    }
 }
