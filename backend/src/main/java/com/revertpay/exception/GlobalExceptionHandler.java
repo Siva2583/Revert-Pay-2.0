@@ -8,6 +8,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -106,6 +107,30 @@ public class GlobalExceptionHandler {
         return buildErrorResponse(
                 HttpStatus.CONFLICT,
                 "The request conflicts with existing data.",
+                request);
+    }
+
+    /**
+     * A service-layer authorisation failure — ownership checked in code rather than
+     * declared with {@code @PreAuthorize}. DisputeService throws this when a non-buyer
+     * tries to raise a dispute. Without this handler it fell through to
+     * handleUnexpectedException and a deliberate 403 was reported as a 500.
+     *
+     * <p>Scope note: this only fires for denials thrown <i>inside</i> a controller. A
+     * denial raised by {@code @PreAuthorize} is converted to 403 earlier, by
+     * ExceptionTranslationFilter, and never reaches a {@code @RestControllerAdvice}.
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleAccessDenied(
+            AccessDeniedException ex,
+            HttpServletRequest request) {
+
+        log.warn("Access denied on {} {}: {}", request.getMethod(),
+                request.getRequestURI(), ex.getMessage());
+
+        return buildErrorResponse(
+                HttpStatus.FORBIDDEN,
+                ex.getMessage() != null ? ex.getMessage() : "Access denied",
                 request);
     }
 

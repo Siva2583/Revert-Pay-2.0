@@ -239,8 +239,10 @@ class LedgerDoubleEntryTest {
                 ledgerService.transfer(buyer, holding, new BigDecimal("100.000"), referenceId);
             });
 
-            assertThat(tx.execute(s -> ledgerService.getBalance(buyer.getId())))
-                    .isEqualByComparingTo(BigDecimal.ZERO);
+            BigDecimal remainingBalance =
+                    tx.execute(s -> ledgerService.getBalance(buyer.getId()));
+
+            assertThat(remainingBalance).isEqualByComparingTo(BigDecimal.ZERO);
         }
     }
 }
