@@ -174,16 +174,17 @@ class EscrowAuthorizationIntegrationTest {
     // ─────────────── THE KNOWN BUG, PINNED ────────────────────
 
     @Test
-    @DisplayName("DISPUTE/raise: a non-buyer is denied — documents 500 instead of 403")
-    void strangerCannotRaiseDisputeButGetsWrongStatus() throws Exception {
-        // raiseDispute has NO @PreAuthorize, so the denial comes from service code
-        // thrown inside the controller and is handled by @RestControllerAdvice.
-        // Documented here so the fix (add @PreAuthorize + map AccessDeniedException)
-        // has a test that will flip when corrected.
+    @DisplayName("DISPUTE/raise: a non-buyer is denied -> 403")
+    void strangerCannotRaiseDispute() throws Exception {
+        // raiseDispute has NO @PreAuthorize, so the denial is thrown by service code
+        // *inside* the controller and resolved by @RestControllerAdvice. That path is
+        // downstream of ExceptionTranslationFilter, so the advice's mapping is what the
+        // client sees — which is why GlobalExceptionHandler has an AccessDeniedException
+        // handler. Before that handler existed this returned 500.
         mockMvc.perform(post("/api/escrow/{id}/dispute", escrowId)
                         .header("Authorization", strangerToken)
                         .contentType("application/json")
                         .content("{\"reason\":\"DAMAGED_ITEM\",\"description\":\"not mine\"}"))
-                .andExpect(status().is5xxServerError());
+                .andExpect(status().isForbidden());
     }
 }
