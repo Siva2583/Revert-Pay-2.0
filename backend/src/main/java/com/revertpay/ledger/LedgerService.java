@@ -2,6 +2,7 @@ package com.revertpay.ledger;
 
 import com.revertpay.account.Account;
 import com.revertpay.account.AccountRepository;
+import com.revertpay.exception.InsufficientFundsException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -96,7 +97,10 @@ public class LedgerService {
                 lockedSource.getId());
 
         if (balance.compareTo(amount) < 0) {
-            throw new IllegalArgumentException("Insufficient available balance");
+            //throw new IllegalArgumentException("Insufficient available balance");
+            throw new InsufficientFundsException(
+                                       "Insufficient available balance: required " + amount
+                                                       + ", available " + balance);
         }
 
         doDebit(lockedSource, amount, referenceId);

@@ -13,7 +13,7 @@ import java.util.Date;
 
 @Service
 public class JwtService {
-
+    //to get secret key value from env i set we use this annotattion
     @Value("${jwt.secret}")
     private String secret;
 
