@@ -14,6 +14,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,21 +25,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Proves the resume claim: "automated tests asserting debits equal credits across
  * <b>fund</b>, <b>release</b> and <b>refund</b> workflows".
  *
- * <p>The pre-existing {@code LedgerIntegrityTest} only tested {@code transfer()} called
- * directly — it never asserted anything about an escrow workflow. This class models each
- * of the three money movements as they actually occur in the system and asserts the
- * <b>double-entry invariant</b> for each:
+ * <p>Every money movement is modelled as it occurs in the system, and the <b>double-entry
+ * invariant</b> is asserted for each transfer:
  *
  * <ul>
  *   <li>exactly one DEBIT and one CREDIT per movement</li>
  *   <li>the two amounts are equal</li>
  *   <li>the two sides belong to the correct accounts (direction is not reversed)</li>
- *   <li>the global sum across ALL entries is zero</li>
+ *   <li>the transfers written by this test net to zero</li>
  * </ul>
  *
- * <p>Runs on H2 in PostgreSQL mode ({@code test} profile) so it needs no external
- * database. Locking/concurrency behaviour is covered separately in
- * {@code EscrowConcurrentReleaseTest}, which must run on real PostgreSQL.
+ * <p><b>The invariant applies to transfers, not to funding.</b> A transfer moves value
+ * between two accounts and therefore always writes a debit and a credit of equal size. A
+ * {@code doCredit} is the opposite: it creates value that has no counterparty, which is
+ * exactly what a deposit does. That is why {@link #seed} deliberately writes a one-sided
+ * credit, and why {@link #assertNetZeroFor} is only ever given <i>transfer</i> reference
+ * ids. Asserting net-zero across a seed too would be asserting that money cannot be
+ * deposited, which is not the invariant this class exists to protect.
+ *
+ * <p><b>Why the net-zero check is scoped to reference ids rather than the whole table.</b>
+ * The test profile's H2 URL carries {@code DB_CLOSE_DELAY=-1}, so all test classes in the
+ * JVM share one schema, and several of them seed balances by design. A check over
+ * {@code findAll()} would measure their fixtures rather than this class's logic.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -53,6 +61,7 @@ class LedgerDoubleEntryTest {
     private Account buyer;
     private Account seller;
     private Account holding;
+    private Account mint;
 
     @BeforeEach
     void setUp() {
@@ -69,6 +78,22 @@ class LedgerDoubleEntryTest {
 
         seller = accountRepository.saveAndFlush(
                 new Account(OwnerType.USER, 900_002L, "TEST-SELLER-" + suffix));
+
+        // Stands in for the outside world. A deposit is modelled as a credit here with no
+        // matching debit, which is what makes it a deposit.
+        mint = accountRepository.saveAndFlush(
+                new Account(OwnerType.SYSTEM, 900_003L, "TEST-MINT-" + suffix));
+    }
+
+    /**
+     * Funds {@code target} from outside the ledger.
+     *
+     * <p>The single CREDIT is intentional: external money has no counterparty account, so
+     * these rows are excluded from {@link #assertNetZeroFor} by passing only transfer
+     * reference ids to it.
+     */
+    private void seed(Account target, BigDecimal amount, long referenceId) {
+        ledgerService.doCredit(target, amount, referenceId);
     }
 
     /** Asserts the two-sided invariant for one movement, scoped by reference id. */
@@ -104,14 +129,23 @@ class LedgerDoubleEntryTest {
                 .isEqualTo(expectedCredit.getId());
     }
 
-    /** Global invariant: sum(credits) - sum(debits) == 0 across the entire ledger. */
-    private void assertLedgerBalancesGlobally() {
-        BigDecimal globalSum = ledgerEntryRepository.findAll().stream()
+    /**
+     * Sums credits minus debits over the given <b>transfer</b> reference ids and asserts zero.
+     *
+     * <p>Pass only reference ids produced by {@code transfer}. Seeding reference ids must be
+     * excluded: a deposit is one-sided by nature and would make the sum non-zero without
+     * anything being wrong.
+     */
+    private void assertNetZeroFor(long... transferReferenceIds) {
+        List<Long> wanted = Arrays.stream(transferReferenceIds).boxed().toList();
+
+        BigDecimal sum = ledgerEntryRepository.findAll().stream()
+                .filter(e -> wanted.contains(e.getReference_id()))
                 .map(e -> e.getType() == Type.CREDIT ? e.getAmount() : e.getAmount().negate())
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        assertThat(globalSum)
-                .as("the whole ledger must net to zero")
+        assertThat(sum)
+                .as("transfers must net to zero, refs=" + wanted)
                 .isEqualByComparingTo(BigDecimal.ZERO);
     }
 
@@ -122,16 +156,17 @@ class LedgerDoubleEntryTest {
         @Test
         @DisplayName("funding escrow writes one debit on the buyer and one credit on holding")
         void fundIsBalanced() {
-            long referenceId = Math.abs(System.nanoTime());
+            long seedRef = Math.abs(System.nanoTime());
+            long fundRef = seedRef + 1;
             BigDecimal amount = new BigDecimal("1000.00");
 
             tx.executeWithoutResult(status -> {
-                ledgerService.doCredit(buyer, amount, referenceId + 1);       // seed the buyer
-                ledgerService.transfer(buyer, holding, amount, referenceId);  // the fund
+                seed(buyer, amount, seedRef);
+                ledgerService.transfer(buyer, holding, amount, fundRef);
             });
 
-            assertBalancedMovement(referenceId, buyer, holding);
-            assertLedgerBalancesGlobally();
+            assertBalancedMovement(fundRef, buyer, holding);
+            assertNetZeroFor(fundRef);
         }
     }
 
@@ -142,17 +177,19 @@ class LedgerDoubleEntryTest {
         @Test
         @DisplayName("releasing escrow writes one debit on holding and one credit on the seller")
         void releaseIsBalanced() {
-            long referenceId = Math.abs(System.nanoTime());
+            long seedRef = Math.abs(System.nanoTime());
+            long fundRef = seedRef + 1;
+            long releaseRef = seedRef + 2;
             BigDecimal amount = new BigDecimal("750.50");
 
             tx.executeWithoutResult(status -> {
-                ledgerService.doCredit(buyer, amount, referenceId + 1);
-                ledgerService.transfer(buyer, holding, amount, referenceId + 2);   // fund
-                ledgerService.transfer(holding, seller, amount, referenceId);      // release
+                seed(buyer, amount, seedRef);
+                ledgerService.transfer(buyer, holding, amount, fundRef);      // fund
+                ledgerService.transfer(holding, seller, amount, releaseRef);  // release
             });
 
-            assertBalancedMovement(referenceId, holding, seller);
-            assertLedgerBalancesGlobally();
+            assertBalancedMovement(releaseRef, holding, seller);
+            assertNetZeroFor(fundRef, releaseRef);
         }
     }
 
@@ -163,28 +200,29 @@ class LedgerDoubleEntryTest {
         @Test
         @DisplayName("refunding escrow writes one debit on holding and one credit back to the buyer")
         void refundIsBalanced() {
-            long referenceId = Math.abs(System.nanoTime());
+            long seedRef = Math.abs(System.nanoTime());
+            long fundRef = seedRef + 1;
+            long refundRef = seedRef + 2;
             BigDecimal amount = new BigDecimal("321.99");
 
-            BigDecimal buyerBalanceBefore = tx.execute(s ->
-                    ledgerService.getBalance(buyer.getId()));
-
             tx.executeWithoutResult(status -> {
-                ledgerService.doCredit(buyer, amount, referenceId + 1);
-                ledgerService.transfer(buyer, holding, amount, referenceId + 2);   // fund
-                ledgerService.transfer(holding, buyer, amount, referenceId);       // REFUND
+                seed(buyer, amount, seedRef);
+                ledgerService.transfer(buyer, holding, amount, fundRef);       // fund
+                ledgerService.transfer(holding, buyer, amount, refundRef);     // REFUND
             });
 
-            assertBalancedMovement(referenceId, holding, buyer);
-
+            // Measured after the deposit: the point is that the fund/refund round trip
+            // leaves the buyer where the deposit put them, not where they started.
             BigDecimal buyerBalanceAfter = tx.execute(s ->
                     ledgerService.getBalance(buyer.getId()));
 
-            assertThat(buyerBalanceAfter)
-                    .as("a refund must restore the buyer to their pre-funding balance")
-                    .isEqualByComparingTo(buyerBalanceBefore);
+            assertBalancedMovement(refundRef, holding, buyer);
 
-            assertLedgerBalancesGlobally();
+            assertThat(buyerBalanceAfter)
+                    .as("a refund must restore the amount that funding removed")
+                    .isEqualByComparingTo(amount);
+
+            assertNetZeroFor(fundRef, refundRef);
         }
     }
 
@@ -231,16 +269,21 @@ class LedgerDoubleEntryTest {
         @Test
         @DisplayName("BigDecimal scale does not break the balance comparison")
         void scaleDoesNotAffectBalanceMath() {
-            long referenceId = Math.abs(System.nanoTime());
+            long seedRef = Math.abs(System.nanoTime());
+            long fundRef = seedRef + 1;
 
             tx.executeWithoutResult(status -> {
-                ledgerService.doCredit(buyer, new BigDecimal("100"), referenceId + 1);
+                seed(buyer, new BigDecimal("100"), seedRef);
                 // 100.000 has different scale but identical value — must be accepted
-                ledgerService.transfer(buyer, holding, new BigDecimal("100.000"), referenceId);
+                ledgerService.transfer(buyer, holding, new BigDecimal("100.000"), fundRef);
             });
 
-            assertThat(tx.execute(s -> ledgerService.getBalance(buyer.getId())))
-                    .isEqualByComparingTo(BigDecimal.ZERO);
+            BigDecimal remainingBalance =
+                    tx.execute(s -> ledgerService.getBalance(buyer.getId()));
+
+            assertThat(remainingBalance).isEqualByComparingTo(BigDecimal.ZERO);
+
+            assertNetZeroFor(fundRef);
         }
     }
 }

@@ -1,3 +1,4 @@
+// backend/src/test/java/com/revertpay/kafka/EscrowEventConsumerTest.java
 package com.revertpay.kafka;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -9,6 +10,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -31,19 +33,15 @@ class EscrowEventConsumerTest {
         consumer = new EscrowEventConsumer(processedEventRepository, auditLogRepository);
     }
 
+    private static EscrowEvent event(UUID eventId, String type, BigDecimal amount) {
+        long n = ThreadLocalRandom.current().nextLong(1, 1_000_000);
+        return new EscrowEvent(eventId, 1, n, type, n + 1, n + 2, amount, Instant.now());
+    }
+
     @Test
     void consumePersistsAuditLogOnceAndSkipsDuplicateEvent() {
         UUID eventId = UUID.randomUUID();
-        EscrowEvent event = new EscrowEvent(
-                eventId,
-                1,
-                UUID.randomUUID(),
-                "ESCROW_RELEASED",
-                UUID.randomUUID(),
-                UUID.randomUUID(),
-                BigDecimal.TEN,
-                Instant.now()
-        );
+        EscrowEvent event = event(eventId, "ESCROW_RELEASED", BigDecimal.TEN);
 
         when(processedEventRepository.existsById(eventId)).thenReturn(false).thenReturn(true);
 
@@ -57,16 +55,7 @@ class EscrowEventConsumerTest {
     @Test
     void consumeSkipsWhenAlreadyProcessed() {
         UUID eventId = UUID.randomUUID();
-        EscrowEvent event = new EscrowEvent(
-                eventId,
-                1,
-                UUID.randomUUID(),
-                "ESCROW_FUNDED",
-                UUID.randomUUID(),
-                UUID.randomUUID(),
-                BigDecimal.ONE,
-                Instant.now()
-        );
+        EscrowEvent event = event(eventId, "ESCROW_FUNDED", BigDecimal.ONE);
 
         when(processedEventRepository.existsById(eventId)).thenReturn(true);
 

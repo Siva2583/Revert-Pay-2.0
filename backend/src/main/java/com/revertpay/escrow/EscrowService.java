@@ -1,15 +1,19 @@
+// backend/src/main/java/com/revertpay/escrow/EscrowService.java
 package com.revertpay.escrow;
 import com.revertpay.account.Account;
 import com.revertpay.account.AccountRepository;
 import com.revertpay.account.AccountService;
 import com.revertpay.dto.EscrowInitiateRequest;
 import com.revertpay.dto.EscrowInitiateResponse;
+import com.revertpay.kafka.EscrowEvent;
+import com.revertpay.kafka.EscrowOutboxWriter;
 import com.revertpay.ledger.LedgerService;
 import com.revertpay.security.JwtService;
 import com.revertpay.user.Role;
 import com.revertpay.user.User;
 import com.revertpay.user.UserRepository;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,34 +36,37 @@ public class EscrowService {
     private final AccountService accountService;
     private final AccountRepository accountRepository;
     private final LedgerService ledgerService;
+    private final EscrowOutboxWriter outboxWriter;
+
     public EscrowService(
             EscrowTransitionService transitionService, EscrowRepository escrowRepository,
             UserRepository userRepository,
             JwtService jwtService,
             AccountService accountService,
             AccountRepository accountRepository,
-            LedgerService ledgerService
+            LedgerService ledgerService,
+            EscrowOutboxWriter outboxWriter
     ) {
         this.transitionService = transitionService;
         this.escrowRepository = escrowRepository;
         this.userRepository = userRepository;
         this.jwtService = jwtService;
         this.accountService = accountService;
-        this.accountRepository=accountRepository;
-        this.ledgerService=ledgerService;
+        this.accountRepository = accountRepository;
+        this.ledgerService = ledgerService;
+        this.outboxWriter = outboxWriter;
     }
+
     @Transactional
     public void autoReleaseEscrow(Long id) {
 
         EscrowTransaction transaction = escrowRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new RuntimeException("Escrow not found"));
 
-        // Another request may already have released it.
         if (transaction.getStatus() != EscrowStatus.SHIPPED) {
             return;
         }
 
-        // Recheck the deadline after acquiring the lock.
         if (transaction.getAutoReleaseAt() == null ||
                 transaction.getAutoReleaseAt().isAfter(LocalDateTime.now())) {
             return;
@@ -89,6 +96,7 @@ public class EscrowService {
 
         escrowRepository.save(transaction);
     }
+
     @Transactional
     public EscrowInitiateResponse cancelTransaction(Long id, String token) {
 
@@ -135,9 +143,11 @@ public class EscrowService {
         response.setItemName(savedTransaction.getItemName());
         response.setAmount(savedTransaction.getAmount());
         response.setStatus(savedTransaction.getStatus());
+        response.setConfirmationDeadline(savedTransaction.getConfirmationDeadline());
 
         return response;
     }
+
     private String generateRequestHash(EscrowInitiateRequest req){
         try{
             String payload=req.getSellerAccountNumber()+"|"+
@@ -151,6 +161,7 @@ public class EscrowService {
             throw new IllegalStateException("Unable to request hash ",e);
         }
     }
+
     @Transactional
     public EscrowInitiateResponse confirmTransaction(Long id, String token) {
 
@@ -168,20 +179,19 @@ public class EscrowService {
             throw new RuntimeException("Unauthorized: Not the transaction buyer");
         }
 
-        // Confirmation is allowed only during the pending stage.
         if (transaction.getStatus() != EscrowStatus.PAYMENT_INITIATED) {
             throw new RuntimeException(
                     "Transaction cannot be confirmed from status: "
                             + transaction.getStatus());
         }
 
-        // Reject confirmation after the 40-second deadline.
         LocalDateTime deadline = transaction.getConfirmationDeadline();
 
         if (deadline == null || !LocalDateTime.now().isBefore(deadline)) {
             throw new RuntimeException(
                     "Confirmation window expired. Transaction cannot be confirmed.");
         }
+
         transitionService.transition(
                 transaction,
                 EscrowStatus.CREATED,
@@ -198,13 +208,16 @@ public class EscrowService {
         response.setItemName(savedTransaction.getItemName());
         response.setAmount(savedTransaction.getAmount());
         response.setStatus(savedTransaction.getStatus());
+        response.setConfirmationDeadline(savedTransaction.getConfirmationDeadline());
 
         return response;
     }
+
     @PreAuthorize("hasRole('ADMIN')")
     public List<EscrowTransaction> getAdminDisputes() {
         return escrowRepository.findByStatus(EscrowStatus.UNDER_REVIEW);
     }
+
     private EscrowInitiateResponse buildInitiateResponse(
             EscrowTransaction transaction
     ) {
@@ -215,9 +228,12 @@ public class EscrowService {
         response.setItemName(transaction.getItemName());
         response.setAmount(transaction.getAmount());
         response.setStatus(transaction.getStatus());
+        response.setConfirmationDeadline(transaction.getConfirmationDeadline());
 
         return response;
     }
+
+    @Transactional
     public EscrowInitiateResponse transactionRequest(
             EscrowInitiateRequest req,
             String token,
@@ -255,7 +271,7 @@ public class EscrowService {
         EscrowInitiateResponse res = new EscrowInitiateResponse();
 
         if (!jwtService.isTokenValid(token)) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Invalid or expired token"
             );
         }
@@ -286,23 +302,34 @@ public class EscrowService {
         escrowTransaction.setItemName(itemName);
         escrowTransaction.setAmount(amount);
         escrowTransaction.setStatus(EscrowStatus.PAYMENT_INITIATED);
-        escrowTransaction.setCreatedAt(LocalDateTime.now());
         escrowTransaction.setIdempotencyKey(idempotencyKey);
         escrowTransaction.setRequestHash(requestHash);
         LocalDateTime now = LocalDateTime.now();
         escrowTransaction.setCreatedAt(now);
-        escrowTransaction.setConfirmationDeadline(now.plusSeconds(40));
+        //escrowTransaction.setConfirmationDeadline(now.plusSeconds(40));
+        escrowTransaction.setConfirmationDeadline(now.plusSeconds(40).truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
 
         EscrowTransaction savedEscrow = escrowRepository.save(escrowTransaction);
-        Long eid=savedEscrow.getId();
+        Long eid = savedEscrow.getId();
+
+        outboxWriter.record(EscrowEvent.of(
+                eid,
+                "ESCROW_PAYMENT_INITIATED",
+                buyer.getId(),
+                seller.getId(),
+                savedEscrow.getAmount()
+        ));
+
         res.setEscrowid(eid);
         res.setStatus(savedEscrow.getStatus());
         res.setSellername(seller.getName());
         res.setAmount(savedEscrow.getAmount());
         res.setItemName(savedEscrow.getItemName());
+        res.setConfirmationDeadline(savedEscrow.getConfirmationDeadline());
 
         return res;
     }
+
     @Transactional
     public String checkExpiry(Long id) {
         EscrowTransaction transaction = escrowRepository.findByIdForUpdate(id)
@@ -327,8 +354,8 @@ public class EscrowService {
 
         return "Still within confirmation window";
     }
-    @Transactional
 
+    @Transactional
     public EscrowInitiateResponse fundTransaction(Long id, String token) {
 
         if (!jwtService.isTokenValid(token)) {
@@ -345,7 +372,6 @@ public class EscrowService {
             throw new RuntimeException("Unauthorized: Not the transaction buyer");
         }
 
-        // Funding is permitted ONLY after successful confirmation.
         if (transaction.getStatus() != EscrowStatus.CREATED) {
             throw new RuntimeException(
                     "Payment rejected. Transaction must be confirmed first.");
@@ -363,7 +389,6 @@ public class EscrowService {
 
         BigDecimal amount = transaction.getAmount();
 
-        // Transfer money only after all validation passes.
         ledgerService.transfer(
                 buyer,
                 escrowAccount,
@@ -371,7 +396,7 @@ public class EscrowService {
                 transaction.getId()
         );
 
-        transitionService.transition(transaction, EscrowStatus.FUNDED,buyerId,
+        transitionService.transition(transaction, EscrowStatus.FUNDED, buyerId,
                 "Escrow funded successfully");
 
         EscrowTransaction savedTransaction =
@@ -383,6 +408,7 @@ public class EscrowService {
         response.setItemName(savedTransaction.getItemName());
         response.setAmount(savedTransaction.getAmount());
         response.setStatus(savedTransaction.getStatus());
+        response.setConfirmationDeadline(savedTransaction.getConfirmationDeadline());
 
         return response;
     }
@@ -393,16 +419,11 @@ public class EscrowService {
         EscrowTransaction transaction=escrowRepository.findById(id).orElseThrow(()-> new RuntimeException("No Escrow Found!!"));
         Long esc_sellerid=transaction.getSeller().getId();
         if(!t_sellerid.equals(esc_sellerid)) throw new RuntimeException("Invalid Mathc!!");
-//        if(transaction.getStatus() != EscrowStatus.FUNDED) {
-//            throw new RuntimeException("Escrow cannot be shipped!!");
-//        }
-//        transaction.setStatus(EscrowStatus.SHIPPED);
         transitionService.transition(transaction,EscrowStatus.SHIPPED,t_sellerid,"Shipment Done Successfully!!");
         LocalDateTime present=LocalDateTime.now();
         transaction.setShippedAt(present);
         transaction.setAutoReleaseAt(present.plusMinutes(5));
         escrowRepository.save(transaction);
-
     }
 
     public List<EscrowTransaction> getTransactions(String token,String role) {
@@ -413,13 +434,12 @@ public class EscrowService {
         if(role.equals("seller")){
             return escrowRepository.findBySellerId(id);
         }
-        //Long buyerId= jwtService.extractUserId(token);
         return escrowRepository.findByBuyerId(id);
     }
+
     @Transactional
     public void confirmEscrow(Long id, String token) {
         Long tokenId= jwtService.extractUserId(token);
-        //EscrowTransaction transaction=escrowRepository.findById(id).orElseThrow(()->new RuntimeException("Invalid Escrow!!"));
         EscrowTransaction transaction = escrowRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new RuntimeException("Invalid Escrow!!"));
         Long buyerId = transaction.getBuyer().getId();
@@ -433,19 +453,11 @@ public class EscrowService {
                     "Escrow cannot be released from status: " + transaction.getStatus()
             );
         }
-//        if(transaction.getStatus() != EscrowStatus.SHIPPED) {
-//            throw new RuntimeException("Escrow cannot be shipped!!");
-//        }
 
         Account escrow=accountRepository.findByAccountNumber("ESCROW_HOLDING").orElseThrow(()->new RuntimeException("No Escrow!!"));
-
-        //transaction.setStatus(EscrowStatus.RELEASED);
 
         ledgerService.transfer(escrow,seller,transaction.getAmount(),transaction.getId());
         transitionService.transition(transaction,EscrowStatus.RELEASED, tokenId,"Funds Released Successfully!");
         escrowRepository.save(transaction);
-
-
-
     }
 }

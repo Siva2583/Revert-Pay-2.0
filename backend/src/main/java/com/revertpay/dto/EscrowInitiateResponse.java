@@ -1,3 +1,4 @@
+// backend/src/main/java/com/revertpay/dto/EscrowInitiateResponse.java
 package com.revertpay.dto;
 
 import com.revertpay.escrow.EscrowStatus;
@@ -7,6 +8,8 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
 @Getter
 @Setter
 public class EscrowInitiateResponse {
@@ -21,4 +24,6 @@ public class EscrowInitiateResponse {
     public BigDecimal amount;
     @NotBlank
     public EscrowStatus status;
+
+    public LocalDateTime confirmationDeadline;
 }
