@@ -1,8 +1,10 @@
+// backend/src/main/java/com/revertpay/config/SecurityConfig.java
 package com.revertpay.config;
 
 import com.revertpay.security.JwtAuthenticationFilter;
 import com.revertpay.security.RestAccessDeniedHandler;
 import com.revertpay.security.RestAuthenticationEntryPoint;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -26,9 +28,13 @@ import java.util.Map;
 @EnableMethodSecurity
 public class SecurityConfig {
 
+    @Value("${app.frontend-url:http://localhost:5173}")
+    private String frontendUrl;
+
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter,
             RestAuthenticationEntryPoint authenticationEntryPoint,
@@ -40,16 +46,11 @@ public class SecurityConfig {
     }
 
     @Bean
-
     public PasswordEncoder passwordEncoder() {
         String idForEncode = "argon2";
         Map<String, PasswordEncoder> encoders = new HashMap<>();
-        encoders.put("argon2", Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8()
-        );
-
-        encoders.put("bcrypt", new BCryptPasswordEncoder()
-        );
-
+        encoders.put("argon2", Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8());
+        encoders.put("bcrypt", new BCryptPasswordEncoder());
         return new DelegatingPasswordEncoder(idForEncode, encoders);
     }
 
@@ -66,7 +67,10 @@ public class SecurityConfig {
                         .accessDeniedHandler(accessDeniedHandler)
                 )
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/register", "/api/auth/login","/api/auth/forgot-password","/api/auth/reset-password").permitAll()
+                        // Health probes must be reachable without a JWT: Docker HEALTHCHECK
+                        // and Kubernetes readiness/liveness hit this with no credentials.
+                        .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/api/auth/register", "/api/auth/login", "/api/auth/forgot-password", "/api/auth/reset-password").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(
@@ -81,8 +85,11 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
 
-        configuration.setAllowedOrigins(
-                List.of("http://localhost:5173")
+        // The configured frontend URL plus any localhost dev port (Vite moves to 5174
+        // when 5173 is taken). Patterns — not setAllowedOrigins — because
+        // allowCredentials(true) rejects "*" but accepts origin patterns.
+        configuration.setAllowedOriginPatterns(
+                List.of(frontendUrl, "http://localhost:*")
         );
 
         configuration.setAllowedMethods(
