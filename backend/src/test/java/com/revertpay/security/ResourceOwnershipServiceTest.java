@@ -1,5 +1,8 @@
 package com.revertpay.security;
 
+import com.revertpay.account.Account;
+import com.revertpay.account.AccountRepository;
+import com.revertpay.account.OwnerType;
 import com.revertpay.dispute.Dispute;
 import com.revertpay.dispute.DisputeRepository;
 import com.revertpay.escrow.EscrowRepository;
@@ -28,6 +31,9 @@ class ResourceOwnershipServiceTest {
     @Mock
     private DisputeRepository disputeRepository;
 
+    @Mock
+    private AccountRepository accountRepository;
+
     private ResourceOwnershipService ownershipService;
 
     private User buyer;
@@ -38,11 +44,18 @@ class ResourceOwnershipServiceTest {
 
     @BeforeEach
     void setUp() {
-        ownershipService = new ResourceOwnershipService(escrowRepository, disputeRepository);
+        ownershipService = new ResourceOwnershipService(
+                escrowRepository,
+                disputeRepository,
+                accountRepository
+        );
+
         buyer = new User();
         buyer.setId(1L);
+
         seller = new User();
         seller.setId(2L);
+
         stranger = new User();
         stranger.setId(3L);
 
@@ -88,5 +101,30 @@ class ResourceOwnershipServiceTest {
         assertThat(ownershipService.canAccessDispute(20L, authFor(seller))).isTrue();
         assertThat(ownershipService.canAccessDispute(20L, authFor(stranger))).isFalse();
         assertThat(ownershipService.canAccessDispute(20L, null)).isFalse();
+    }
+
+    @Test
+    void isAccountOwnerReturnsTrueOnlyForTheOwningUser() {
+        Account buyerAccount = new Account(OwnerType.USER, buyer.getId(), "ACC1");
+        when(accountRepository.findByAccountNumber("ACC1"))
+                .thenReturn(Optional.of(buyerAccount));
+
+        assertThat(ownershipService.isAccountOwner("ACC1", authFor(buyer))).isTrue();
+        assertThat(ownershipService.isAccountOwner("ACC1", authFor(seller))).isFalse();
+        assertThat(ownershipService.isAccountOwner("ACC1", authFor(stranger))).isFalse();
+        assertThat(ownershipService.isAccountOwner("ACC1", null)).isFalse();
+    }
+
+    @Test
+    void isAccountOwnerRejectsSystemAccountsAndMissingAccounts() {
+        Account systemAccount = new Account(OwnerType.SYSTEM, 0L, "ESCROW_HOLDING");
+        when(accountRepository.findByAccountNumber("ESCROW_HOLDING"))
+                .thenReturn(Optional.of(systemAccount));
+        when(accountRepository.findByAccountNumber("MISSING"))
+                .thenReturn(Optional.empty());
+
+        assertThat(ownershipService.isAccountOwner("ESCROW_HOLDING", authFor(buyer))).isFalse();
+        assertThat(ownershipService.isAccountOwner("MISSING", authFor(buyer))).isFalse();
+        assertThat(ownershipService.isAccountOwner(null, authFor(buyer))).isFalse();
     }
 }

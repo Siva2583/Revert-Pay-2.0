@@ -1,11 +1,12 @@
 package com.revertpay.security;
-import com.revertpay.ledger.LedgerService;
+
 import com.revertpay.account.Account;
 import com.revertpay.account.AccountRepository;
 import com.revertpay.account.OwnerType;
 import com.revertpay.escrow.EscrowRepository;
 import com.revertpay.escrow.EscrowStatus;
 import com.revertpay.escrow.EscrowTransaction;
+import com.revertpay.ledger.LedgerService;
 import com.revertpay.user.Role;
 import com.revertpay.user.User;
 import com.revertpay.user.UserRepository;
@@ -24,6 +25,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -31,13 +33,27 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class EscrowAuthorizationIntegrationTest {
-    @Autowired private LedgerService ledgerService;
-    @Autowired private MockMvc mockMvc;
-    @Autowired private UserRepository userRepository;
-    @Autowired private AccountRepository accountRepository;
-    @Autowired private EscrowRepository escrowRepository;
-    @Autowired private JwtService jwtService;
-    @Autowired private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private LedgerService ledgerService;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private AccountRepository accountRepository;
+
+    @Autowired
+    private EscrowRepository escrowRepository;
+
+    @Autowired
+    private JwtService jwtService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private User buyer;
     private User seller;
@@ -65,19 +81,43 @@ class EscrowAuthorizationIntegrationTest {
             stranger.setRole(Role.BUYER);
             stranger = userRepository.saveAndFlush(stranger);
 
-                   Account buyerAccount = accountRepository.saveAndFlush(
-                                   new Account(OwnerType.USER, buyer.getId(), "ACC" + buyer.getId()));
-          Account mintAccount = accountRepository.saveAndFlush(
-                                        new Account(OwnerType.SYSTEM, 900_004L, "TEST-MINT-" + suffix));
+            Account buyerAccount = accountRepository.saveAndFlush(
+                    new Account(
+                            OwnerType.USER,
+                            buyer.getId(),
+                            "ACC" + buyer.getId()
+                    )
+            );
 
-                               long seedRef = Math.abs(System.nanoTime());
-                       ledgerService.doCredit(mintAccount, new BigDecimal("500.00"), seedRef);
-                       ledgerService.transfer(mintAccount, buyerAccount, new BigDecimal("500.00"), seedRef);
-                    accountRepository.saveAndFlush(
-                            new Account(OwnerType.USER, seller.getId(), "ACC" + seller.getId()));
+            Account mintAccount = accountRepository.saveAndFlush(
+                    new Account(
+                            OwnerType.SYSTEM,
+                            900_004L,
+                            "TEST-MINT-" + suffix
+                    )
+            );
+
+            long seedRef = Math.abs(System.nanoTime());
+            ledgerService.doCredit(mintAccount, new BigDecimal("500.00"), seedRef);
+            ledgerService.transfer(
+                    mintAccount,
+                    buyerAccount,
+                    new BigDecimal("500.00"),
+                    seedRef
+            );
+
+            accountRepository.saveAndFlush(
+                    new Account(
+                            OwnerType.USER,
+                            seller.getId(),
+                            "ACC" + seller.getId()
+                    )
+            );
+
             if (accountRepository.findByAccountNumber("ESCROW_HOLDING").isEmpty()) {
                 accountRepository.saveAndFlush(
-                        new Account(OwnerType.SYSTEM, 0L, "ESCROW_HOLDING"));
+                        new Account(OwnerType.SYSTEM, 0L, "ESCROW_HOLDING")
+                );
             }
 
             EscrowTransaction escrow = new EscrowTransaction();
@@ -92,11 +132,78 @@ class EscrowAuthorizationIntegrationTest {
             escrow.setRequestHash("hash-" + suffix);
             escrowId = escrowRepository.saveAndFlush(escrow).getId();
         });
+
         buyerToken = "Bearer " + jwtService.generateToken(buyer);
         sellerToken = "Bearer " + jwtService.generateToken(seller);
         strangerToken = "Bearer " + jwtService.generateToken(stranger);
     }
 
+    // ─────────────────────── ACCOUNT OWNERSHIP ───────────────────────
+
+    @Test
+    @DisplayName("an account owner can read their own account, ledger and balance")
+    void accountOwnerCanReadOwnAccountData() throws Exception {
+        String buyerAccountNumber = "ACC" + buyer.getId();
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}", buyerAccountNumber)
+                        .header("Authorization", buyerToken))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}/ledger", buyerAccountNumber)
+                        .header("Authorization", buyerToken))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}/balance", buyerAccountNumber)
+                        .header("Authorization", buyerToken))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("a different user cannot read another user's account, ledger or balance -> 403")
+    void strangerCannotReadAnotherUsersAccountData() throws Exception {
+        String buyerAccountNumber = "ACC" + buyer.getId();
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}", buyerAccountNumber)
+                        .header("Authorization", strangerToken))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}/ledger", buyerAccountNumber)
+                        .header("Authorization", strangerToken))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}/balance", buyerAccountNumber)
+                        .header("Authorization", strangerToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("a user cannot transfer from another user's account -> 403")
+    void strangerCannotTransferFromAnotherUsersAccount() throws Exception {
+        String transferBody = "{\"account1\":\"ACC" + buyer.getId()
+                + "\",\"account2\":\"ACC" + seller.getId()
+                + "\",\"amount\":\"1.00\",\"referenceId\":12345}";
+
+        mockMvc.perform(post("/api/auth/transfer")
+                        .header("Authorization", strangerToken)
+                        .contentType("application/json")
+                        .content(transferBody))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("a regular user cannot create arbitrary accounts -> 403")
+    void regularUserCannotCreateAccount() throws Exception {
+        String accountBody = "{\"ownerType\":\"SYSTEM\",\"ownerId\":0,"
+                + "\"accountNumber\":\"FORGED-ACCOUNT\"}";
+
+        mockMvc.perform(post("/api/accounts/new")
+                        .header("Authorization", buyerToken)
+                        .contentType("application/json")
+                        .content(accountBody))
+                .andExpect(status().isForbidden());
+    }
+
+    // ─────────────────────────── FUND ───────────────────────────
 
     @Test
     @DisplayName("the owning buyer can fund their own escrow")
@@ -129,6 +236,7 @@ class EscrowAuthorizationIntegrationTest {
                 .andExpect(status().isUnauthorized());
     }
 
+    // ──────────────────── CONFIRM DELIVERY ─────────────────────
 
     @Test
     @DisplayName("a non-owner cannot confirm delivery -> 403")
