@@ -15,7 +15,6 @@ export default function useCountdown(deadline) {
     useEffect(() => {
         if (targetMs === null) return undefined;
         if (targetMs <= Date.now()) return undefined;
-        setNow(Date.now());
         const id = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(id);
     }, [targetMs]);
