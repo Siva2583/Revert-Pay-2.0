@@ -14,10 +14,13 @@ export default function useCountdown(deadline) {
 
     useEffect(() => {
         if (targetMs === null) return undefined;
-        if (targetMs <= Date.now()) return undefined;
-        setNow(Date.now());
+        const syncId = setTimeout(() => setNow(Date.now()), 0);
+        if (targetMs <= Date.now()) return () => clearTimeout(syncId);
         const id = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(id);
+        return () => {
+            clearTimeout(syncId);
+            clearInterval(id);
+        };
     }, [targetMs]);
 
     if (targetMs === null) {
