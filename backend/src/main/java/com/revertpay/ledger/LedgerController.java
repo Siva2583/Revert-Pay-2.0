@@ -3,6 +3,7 @@ package com.revertpay.ledger;
 import com.revertpay.account.Account;
 import com.revertpay.account.AccountRepository;
 import com.revertpay.dto.TransferRequest;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,6 +22,7 @@ public class LedgerController {
         this.ledgerService=ledgerService;
     }
     @PostMapping(value ="/transfer")
+    @PreAuthorize("@resourceOwnershipService.isAccountOwner(#transferRequest.account1, authentication)")
     public String transfer(@RequestBody TransferRequest transferRequest){
         String acc1s=transferRequest.getAccount1();
         String acc2s=transferRequest.getAccount2();

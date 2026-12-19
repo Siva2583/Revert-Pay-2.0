@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -109,6 +110,67 @@ class EscrowAuthorizationIntegrationTest {
         buyerToken = "Bearer " + jwtService.generateToken(buyer);
         sellerToken = "Bearer " + jwtService.generateToken(seller);
         strangerToken = "Bearer " + jwtService.generateToken(stranger);
+    }
+
+    // ─────────────────────── ACCOUNT OWNERSHIP ───────────────────────
+
+    @Test
+    @DisplayName("an account owner can read their own account, ledger and balance")
+    void accountOwnerCanReadOwnAccountData() throws Exception {
+        String buyerAccountNumber = "ACC" + buyer.getId();
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}", buyerAccountNumber)
+                        .header("Authorization", buyerToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/accounts/{accountNumber}/ledger", buyerAccountNumber)
+                        .header("Authorization", buyerToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/accounts/{accountNumber}/balance", buyerAccountNumber)
+                        .header("Authorization", buyerToken))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("a different user cannot read another user's account, ledger or balance -> 403")
+    void strangerCannotReadAnotherUsersAccountData() throws Exception {
+        String buyerAccountNumber = "ACC" + buyer.getId();
+
+        mockMvc.perform(get("/api/accounts/{accountNumber}", buyerAccountNumber)
+                        .header("Authorization", strangerToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/accounts/{accountNumber}/ledger", buyerAccountNumber)
+                        .header("Authorization", strangerToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/accounts/{accountNumber}/balance", buyerAccountNumber)
+                        .header("Authorization", strangerToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("a user cannot transfer from another user's account -> 403")
+    void strangerCannotTransferFromAnotherUsersAccount() throws Exception {
+        String transferBody = "{\"account1\":\"ACC" + buyer.getId()
+                + "\",\"account2\":\"ACC" + seller.getId()
+                + "\",\"amount\":\"1.00\",\"referenceId\":12345}";
+
+        mockMvc.perform(post("/api/auth/transfer")
+                        .header("Authorization", strangerToken)
+                        .contentType("application/json")
+                        .content(transferBody))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("a regular user cannot create arbitrary accounts -> 403")
+    void regularUserCannotCreateAccount() throws Exception {
+        String accountBody = "{\"ownerType\":\"SYSTEM\",\"ownerId\":0,"
+                + "\"accountNumber\":\"FORGED-ACCOUNT\"}";
+
+        mockMvc.perform(post("/api/accounts/new")
+                        .header("Authorization", buyerToken)
+                        .contentType("application/json")
+                        .content(accountBody))
+                .andExpect(status().isForbidden());
     }
 
     // ─────────────────────────── FUND ───────────────────────────

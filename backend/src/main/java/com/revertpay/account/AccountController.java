@@ -4,6 +4,7 @@ import com.revertpay.ledger.LedgerEntry;
 import com.revertpay.ledger.LedgerEntryRepository;
 import com.revertpay.ledger.Type;
 import jakarta.annotation.PostConstruct;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
@@ -30,24 +31,28 @@ public class AccountController {
     }
 
     @GetMapping("/{acc_no}")
-    public Optional<Account> findAcc(@PathVariable String acc_no) {
-        System.out.println("ACCOUNT CONTROLLER HIT: " + acc_no);
-        return accountService.findByAccountNumber(acc_no);
+    @PreAuthorize("@resourceOwnershipService.isAccountOwner(#accNo, authentication)")
+    public Optional<Account> findAcc(@PathVariable("acc_no") String accNo) {
+        System.out.println("ACCOUNT CONTROLLER HIT: " + accNo);
+        return accountService.findByAccountNumber(accNo);
     }
     @GetMapping("/{acc_no}/ledger")
-    public List<LedgerEntry> getLedger(@PathVariable String acc_no) {
+    @PreAuthorize("@resourceOwnershipService.isAccountOwner(#accNo, authentication)")
+    public List<LedgerEntry> getLedger(@PathVariable("acc_no") String accNo) {
 
         Account account = accountService
-                .findByAccountNumber(acc_no)
+                .findByAccountNumber(accNo)
                 .orElseThrow(() -> new RuntimeException("Account not found"));
 
         return ledgerEntryRepository.findByAccountId(account.getId());
     }
     @GetMapping("/{acc_no}/balance")
-    public BigDecimal findBalance(@PathVariable String acc_no) {
-        System.out.println("ACCOUNT CONTROLLER HIT: " + acc_no);
-        Optional<Account> account= accountService.findByAccountNumber(acc_no);
-        Long id=accountService.findByAccountNumber(acc_no).get().getId();
+    @PreAuthorize("@resourceOwnershipService.isAccountOwner(#accNo, authentication)")
+    public BigDecimal findBalance(@PathVariable("acc_no") String accNo) {
+        System.out.println("ACCOUNT CONTROLLER HIT: " + accNo);
+        Account account = accountService.findByAccountNumber(accNo)
+                .orElseThrow(() -> new RuntimeException("Account not found"));
+        Long id = account.getId();
         List<LedgerEntry> entries=ledgerEntryRepository.findByAccountId(id);
         BigDecimal debit=new BigDecimal(0);
         BigDecimal credit=new BigDecimal(0);
@@ -65,6 +70,7 @@ public class AccountController {
     }
 
     @PostMapping("/new")
+    @PreAuthorize("hasRole('ADMIN')")
     public Account saveAccount(@RequestBody Account account) {
         return accountService.saveAccount(account);
     }
