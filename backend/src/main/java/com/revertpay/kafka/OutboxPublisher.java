@@ -20,11 +20,6 @@ public class OutboxPublisher {
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final ObjectMapper objectMapper;
 
-    /**
-     * NOT @Transactional on purpose. Holding FOR UPDATE SKIP LOCKED rows open across a
-     * blocking network round-trip to Kafka pins a DB connection and blocks other
-     * publishers. Claim the rows, commit, then send.
-     */
     @Scheduled(fixedDelay = 2000)
     public void publishPendingEvents() {
         List<OutboxEvent> pending = outboxEventRepository.findPendingForUpdateSkipLocked();
@@ -36,6 +31,7 @@ public class OutboxPublisher {
         for (OutboxEvent row : pending) {
             try {
                 EscrowEvent event = objectMapper.readValue(row.getPayload(), EscrowEvent.class);
+                //without get() we dont knwo if its successful or not cuz its asynchrenous
                 kafkaTemplate.send(EscrowEventProducer.TOPIC, row.getAggregateId(), event).get();
 
                 row.setStatus("PUBLISHED");

@@ -412,7 +412,7 @@ public class EscrowService {
 
         return response;
     }
-
+    @Transactional
     public void shipTransaction(Long id, String token) {
         if(!jwtService.isTokenValid(token)) throw new RuntimeException("Invalid Token!!");
         Long t_sellerid= jwtService.extractUserId(token);

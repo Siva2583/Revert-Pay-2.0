@@ -30,6 +30,9 @@ const API = {
     `/api/escrow/${disputeId}/resolve`,
   getEscrowLedgerDetails: (id) =>
     `/api/escrow/${id}/ledger-details`,
+  notifications: "/api/notifications",
+  notificationUnreadCount: "/api/notifications/unread-count",
+  notificationRead: (id) => `/api/notifications/${id}/read`,
 };
 
 export default API;

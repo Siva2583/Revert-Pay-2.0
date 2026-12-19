@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import "./App.css";
 import "./styles/editorial.css";
 import "./styles/workspace.css";
-
+import "./styles/notifications.css";
 import AuthScreen from "./components/AuthScreen";
 import ResetPassword from "./components/ResetPassword";
 import Sidebar from "./components/Sidebar";
@@ -95,6 +95,7 @@ function App() {
         <Header
           page={activePage}
           role={role}
+          token={token}
           onOpenNavigation={() => setNavigationOpen(true)}
         />
 

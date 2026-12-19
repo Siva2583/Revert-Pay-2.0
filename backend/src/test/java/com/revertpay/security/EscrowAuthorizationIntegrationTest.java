@@ -27,15 +27,6 @@ import java.util.UUID;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/**
- * Proves the resume claim: "integration tests confirm non-owners cannot fund or
- * confirm delivery".
- *
- * <p>Full application context plus the real Spring Security filter chain, so a real JWT
- * travels MockMvc -> JwtAuthenticationFilter -> @PreAuthorize SpEL -> controller. This is
- * the only layer that can prove the wiring, which a Mockito test of the ownership helper
- * cannot.
- */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -62,8 +53,6 @@ class EscrowAuthorizationIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
 
         tx.executeWithoutResult(status -> {
-            // role must be set BEFORE saveAndFlush: users.role is NOT NULL and
-            // saveAndFlush fires the INSERT immediately.
             buyer = new User("Buyer", "b-" + suffix + "@test.local", "x");
             buyer.setRole(Role.BUYER);
             buyer = userRepository.saveAndFlush(buyer);
@@ -103,15 +92,11 @@ class EscrowAuthorizationIntegrationTest {
             escrow.setRequestHash("hash-" + suffix);
             escrowId = escrowRepository.saveAndFlush(escrow).getId();
         });
-
-        // Outside the transaction: the users are committed, so the ids are real
-        // and generateToken can embed them.
         buyerToken = "Bearer " + jwtService.generateToken(buyer);
         sellerToken = "Bearer " + jwtService.generateToken(seller);
         strangerToken = "Bearer " + jwtService.generateToken(stranger);
     }
 
-    // ─────────────────────────── FUND ───────────────────────────
 
     @Test
     @DisplayName("the owning buyer can fund their own escrow")
@@ -144,7 +129,6 @@ class EscrowAuthorizationIntegrationTest {
                 .andExpect(status().isUnauthorized());
     }
 
-    // ──────────────────── CONFIRM DELIVERY ─────────────────────
 
     @Test
     @DisplayName("a non-owner cannot confirm delivery -> 403")
@@ -177,11 +161,6 @@ class EscrowAuthorizationIntegrationTest {
     @Test
     @DisplayName("DISPUTE/raise: a non-buyer is denied -> 403")
     void strangerCannotRaiseDispute() throws Exception {
-        // raiseDispute has NO @PreAuthorize, so the denial is thrown by service code
-        // *inside* the controller and resolved by @RestControllerAdvice. That path is
-        // downstream of ExceptionTranslationFilter, so the advice's mapping is what the
-        // client sees — which is why GlobalExceptionHandler has an AccessDeniedException
-        // handler. Before that handler existed this returned 500.
         mockMvc.perform(post("/api/escrow/{id}/dispute", escrowId)
                         .header("Authorization", strangerToken)
                         .contentType("application/json")

@@ -3,6 +3,7 @@ package com.revertpay.escrow;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Component
@@ -18,40 +19,37 @@ public class EscrowScheduler {
         this.escrowRepository = escrowRepository;
         this.escrowService = escrowService;
     }
+
     @Scheduled(fixedRate = 5000)
     public void autoReleaseEscrows() {
-
         List<EscrowTransaction> transactions =
                 escrowRepository.findByStatusAndAutoReleaseAtLessThanEqual(
                         EscrowStatus.SHIPPED,
-                        java.time.LocalDateTime.now()
+                        LocalDateTime.now()
                 );
 
         for (EscrowTransaction transaction : transactions) {
             try {
                 escrowService.autoReleaseEscrow(transaction.getId());
             } catch (Exception e) {
-//                System.err.println(
-//                        "Auto-release failed for escrow " +
-//                                transaction.getId() + ": " + e.getMessage()
-//                );
+                // A failed escrow is retried during a later scheduled run.
             }
         }
     }
+
     @Scheduled(fixedRate = 5000)
     public void expireEscrows() {
-
         List<EscrowTransaction> transactions =
-                escrowRepository.findByStatus(EscrowStatus.PAYMENT_INITIATED);
+                escrowRepository.findByStatusAndConfirmationDeadlineLessThanEqual(
+                        EscrowStatus.PAYMENT_INITIATED,
+                        LocalDateTime.now()
+                );
 
         for (EscrowTransaction transaction : transactions) {
             try {
                 escrowService.checkExpiry(transaction.getId());
             } catch (Exception e) {
-//                System.err.println(
-//                        "Expiry check failed for escrow "
-//                                + transaction.getId() + ": " + e.getMessage()
-//                );
+                // A failed expiry check is retried during a later scheduled run.
             }
         }
     }
