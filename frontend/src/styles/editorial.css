@@ -1145,3 +1145,31 @@ body {
     padding: 28px 22px;
   }
 }
+.auth-brand .logo-wordmark {
+  font-size: 30px;
+  font-weight: 720;
+  letter-spacing: -0.05em;
+}
+
+.auth-brand .logo-mark-image,
+.mobile-brand .logo-mark-image {
+  border: 1px solid rgba(143, 240, 176, 0.5);
+  border-radius: 14px;
+  box-shadow:
+          0 0 0 5px rgba(143, 240, 176, 0.08),
+          0 0 30px rgba(0, 200, 51, 0.2),
+          0 12px 30px rgba(0, 0, 0, 0.42);
+}
+
+.mobile-brand .logo-wordmark {
+  font-size: 24px;
+}
+.auth-brand .logo-wordmark {
+  font-size: 40px;
+  font-weight: 720;
+  letter-spacing: -0.05em;
+}
+
+.mobile-brand .logo-wordmark {
+  font-size: 28px;
+}
