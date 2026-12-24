@@ -1,57 +1,70 @@
 package com.revertpay.escrow;
 
+import com.revertpay.kafka.EscrowEvent;
+import com.revertpay.kafka.EscrowOutboxWriter;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class EscrowTransitionService {
-    private final EscrowStatusLogService logService;
 
-    public EscrowTransitionService(EscrowStatusLogService logService) {
+    private final EscrowStatusLogService logService;
+    private final EscrowOutboxWriter outboxWriter;
+
+    public EscrowTransitionService(
+            EscrowStatusLogService logService,
+            EscrowOutboxWriter outboxWriter) {
         this.logService = logService;
+        this.outboxWriter = outboxWriter;
     }
 
-    public void transition(EscrowTransaction transaction,EscrowStatus new_status ,
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void transition(EscrowTransaction transaction,
+                           EscrowStatus newStatus,
                            Long actorId,
                            String reason) throws InvalidTransitionException {
-        EscrowStatus cur_status=transaction.getStatus();
-        if(!isValid(cur_status, new_status)){
+        EscrowStatus previousStatus = transaction.getStatus();
+
+        if (!isValid(previousStatus, newStatus)) {
             throw new InvalidTransitionException(
-                    "Invalid transition: " + cur_status + " -> " + new_status
-            );
+                    "Invalid transition: " + previousStatus + " -> " + newStatus);
         }
-        transaction.setStatus(new_status);
+
+        transaction.setStatus(newStatus);
+
         logService.logTransition(
                 transaction,
-                cur_status,
-                new_status,
+                previousStatus,
+                newStatus,
                 actorId,
-                reason
-        );
+                reason);
+
+        outboxWriter.record(EscrowEvent.transition(
+                transaction.getId(),
+                actorId,
+                transaction.getBuyer().getId(),
+                transaction.getSeller().getId(),
+                transaction.getAmount(),
+                previousStatus,
+                newStatus));
     }
-    private boolean isValid(EscrowStatus cur_status,EscrowStatus newStatus){
-        return switch (cur_status){
+
+    private boolean isValid(EscrowStatus currentStatus, EscrowStatus newStatus) {
+        return switch (currentStatus) {
             case PAYMENT_INITIATED ->
                     newStatus == EscrowStatus.CREATED
                             || newStatus == EscrowStatus.CANCELLED
                             || newStatus == EscrowStatus.EXPIRED;
-
-            case CREATED ->
-                    newStatus == EscrowStatus.FUNDED;
-
-            case FUNDED ->
-                    newStatus == EscrowStatus.SHIPPED;
-
+            case CREATED -> newStatus == EscrowStatus.FUNDED;
+            case FUNDED -> newStatus == EscrowStatus.SHIPPED;
             case SHIPPED ->
                     newStatus == EscrowStatus.RELEASED
                             || newStatus == EscrowStatus.UNDER_REVIEW;
-
             case UNDER_REVIEW ->
                     newStatus == EscrowStatus.RELEASED
                             || newStatus == EscrowStatus.REFUNDED;
-
-
-            case CANCELLED, EXPIRED, RELEASED, REFUNDED ->
-                    false;
+            case CANCELLED, EXPIRED, RELEASED, REFUNDED -> false;
         };
     }
 }

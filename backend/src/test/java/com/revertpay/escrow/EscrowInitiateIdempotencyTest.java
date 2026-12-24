@@ -28,31 +28,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/**
- * Idempotency contract for POST /api/escrow/initiate.
- *
- * <p><b>Why a full context rather than {@code @WebMvcTest}.</b> The slice form loads the
- * application's own {@code @Configuration} classes against a context that lacks the
- * infrastructure they expect — most visibly {@code RevertPayApplication.createSystemAccount},
- * a {@code CommandLineRunner} that needs the filtered-out {@code AccountService}. The context
- * therefore failed to refresh. The full context costs a few seconds and starts reliably.
- *
- * <p><b>Why a real JWT rather than {@code @WithMockUser}.</b>
- * {@code EscrowController.initiate} calls {@code extractToken(request)}, which throws
- * {@code ResponseStatusException(UNAUTHORIZED)} when no {@code Authorization: Bearer} header
- * is present. A mocked principal satisfies {@code @PreAuthorize} but supplies no header, so
- * every request was answered 401 from inside the controller body. Sending a genuine token
- * exercises the real {@code JwtAuthenticationFilter} as well, which is what the deployed
- * application does.
- *
- * <p>Note that {@code extractToken} runs before the idempotency-key check, so the 400 for a
- * missing key is only reachable by an authenticated caller — which is what
- * {@link #missingKeyIsRejected} now demonstrates.
- *
- * <p>What this proves: a replayed idempotency key with a different body yields <b>409</b>,
- * not 500. Before {@code GlobalExceptionHandler} handled {@code ResponseStatusException},
- * the catch-all swallowed it and the client saw 500.
- */
+
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -81,9 +57,6 @@ class EscrowInitiateIdempotencyTest {
     @BeforeEach
     void createBuyerAndToken() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-
-        // JwtAuthenticationFilter loads the user by id and derives the authority from the
-        // persisted role, so the row has to exist before the token is used.
         User buyer = new User("Slice Buyer", "slice-" + suffix + "@test.local", "x");
         buyer.setRole(Role.BUYER);
         buyer = userRepository.saveAndFlush(buyer);

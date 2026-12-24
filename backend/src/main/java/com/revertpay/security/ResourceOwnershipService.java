@@ -20,7 +20,10 @@ public class ResourceOwnershipService {
     private final DisputeRepository disputeRepository;
     private final AccountRepository accountRepository;
 
-    public boolean isAccountOwner(String accountNumber, Authentication authentication) {
+    public boolean isAccountOwner(
+            String accountNumber,
+            Authentication authentication
+    ) {
         User user = getAuthenticatedUser(authentication);
         if (user == null || accountNumber == null) {
             return false;
@@ -35,10 +38,10 @@ public class ResourceOwnershipService {
 
     public boolean isBuyer(Long escrowId, Authentication authentication) {
         User user = getAuthenticatedUser(authentication);
-
         if (user == null) {
             return false;
         }
+
         return escrowRepository.findById(escrowId)
                 .map(EscrowTransaction::getBuyer)
                 .map(buyer -> buyer.getId().equals(user.getId()))
@@ -47,7 +50,6 @@ public class ResourceOwnershipService {
 
     public boolean isSeller(Long escrowId, Authentication authentication) {
         User user = getAuthenticatedUser(authentication);
-
         if (user == null) {
             return false;
         }
@@ -63,7 +65,6 @@ public class ResourceOwnershipService {
             Authentication authentication
     ) {
         User user = getAuthenticatedUser(authentication);
-
         if (user == null) {
             return false;
         }

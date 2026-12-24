@@ -24,6 +24,7 @@ public class EscrowOutboxWriter {
         row.setPayload(objectMapper.writeValueAsString(event));
         outboxEventRepository.save(row);
 
+
         log.info("Outbox event recorded: {} for escrow {} (eventId={})",
                 event.eventType(), event.escrowId(), event.eventId());
     }

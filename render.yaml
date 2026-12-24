@@ -7,7 +7,7 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     healthCheckPath: /actuator/health
-    autoDeploy: false
+    autoDeploy: true
     envVars:
       - key: PORT
         value: "10000"
@@ -29,6 +29,8 @@ services:
         sync: false
       - key: REDIS_PORT
         value: "6379"
+      - key: REDIS_USERNAME
+        value: default
       - key: REDIS_PASSWORD
         sync: false
       - key: REDIS_SSL_ENABLED
@@ -49,7 +51,7 @@ services:
     runtime: static
     buildCommand: npm --prefix frontend ci && npm --prefix frontend run build
     staticPublishPath: ./frontend/dist
-    autoDeploy: false
+    autoDeploy: true
     envVars:
       - key: VITE_API_BASE_URL
         sync: false

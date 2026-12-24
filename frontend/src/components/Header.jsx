@@ -1,8 +1,9 @@
 import Icon from "./Icon";
 import { getRoleLabel } from "../utils/auth";
 import { pageMeta } from "../utils/navigation";
+import NotificationCenter from "./NotificationCenter";
 
-function Header({ page, role, onOpenNavigation }) {
+function Header({ page, role, token, onOpenNavigation }) {
   const meta = pageMeta[page] || pageMeta.overview;
 
   return (
@@ -31,6 +32,8 @@ function Header({ page, role, onOpenNavigation }) {
       </div>
 
       <div className="topbar-context">
+
+        <NotificationCenter token={token} />
         <span className="session-badge">
           <Icon name="lock" size={14} />
           Secure session

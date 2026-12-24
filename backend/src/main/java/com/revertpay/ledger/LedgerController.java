@@ -10,43 +10,55 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
-import java.util.Optional;
 
 @RestController
-@RequestMapping(value="/api/auth/")
+@RequestMapping("/api/auth")
 public class LedgerController {
+
     private final AccountRepository accountRepository;
     private final LedgerService ledgerService;
-    public LedgerController(AccountRepository accountRepository, LedgerService ledgerService){
+
+    public LedgerController(
+            AccountRepository accountRepository,
+            LedgerService ledgerService
+    ) {
         this.accountRepository = accountRepository;
-        this.ledgerService=ledgerService;
+        this.ledgerService = ledgerService;
     }
-    @PostMapping(value ="/transfer")
-    @PreAuthorize("@resourceOwnershipService.isAccountOwner(#transferRequest.account1, authentication)")
-    public String transfer(@RequestBody TransferRequest transferRequest){
-        String acc1s=transferRequest.getAccount1();
-        String acc2s=transferRequest.getAccount2();
-        BigDecimal amount= transferRequest.getAmount();
-        Long referenceId=transferRequest.getReferenceId();
-        Account account1 = accountRepository
-                .findByAccountNumber(acc1s)
+
+    @PostMapping("/transfer")
+    @PreAuthorize(
+            "@resourceOwnershipService.isAccountOwner(#transferRequest.account1, authentication)"
+    )
+    public String transfer(@RequestBody TransferRequest transferRequest) {
+        String sourceAccountNumber = transferRequest.getAccount1();
+        String destinationAccountNumber = transferRequest.getAccount2();
+        BigDecimal amount = transferRequest.getAmount();
+        Long referenceId = transferRequest.getReferenceId();
+
+        Account sourceAccount = accountRepository
+                .findByAccountNumber(sourceAccountNumber)
                 .orElseThrow(() -> new RuntimeException("From account not found"));
 
-        Account account2 = accountRepository
-                .findByAccountNumber(acc2s)
+        Account destinationAccount = accountRepository
+                .findByAccountNumber(destinationAccountNumber)
                 .orElseThrow(() -> new RuntimeException("To account not found"));
-        if(amount.compareTo(BigDecimal.ZERO) <= 0) return "Enter valid Amount!!";
-        if(acc1s.equals(acc2s)){
+
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            return "Enter valid Amount!!";
+        }
+
+        if (sourceAccountNumber.equals(destinationAccountNumber)) {
             return "Enter different Account number!!";
         }
 
-        ledgerService.transfer(account1, account2, amount, referenceId);
+        ledgerService.transfer(
+                sourceAccount,
+                destinationAccount,
+                amount,
+                referenceId
+        );
+
         return "Successful transfer!!!";
-
-
     }
-
-
-
-
 }

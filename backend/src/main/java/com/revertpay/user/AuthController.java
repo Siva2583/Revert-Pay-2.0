@@ -18,8 +18,7 @@ public class AuthController {
 
     private static final int LOGIN_MAX_REQUESTS = 5;
     private static final Duration LOGIN_WINDOW = Duration.ofMinutes(1);
-    private static final String LOGIN_RATE_LIMIT_KEY_PREFIX =
-            "rate-limit:auth:login:";
+    private static final String LOGIN_RATE_LIMIT_KEY_PREFIX = "rate-limit:auth:login:";
 
     private final PasswordResetService passwordResetService;
     private final AuthService authService;
@@ -46,29 +45,13 @@ public class AuthController {
             @RequestBody @Valid LoginRequest loginRequest,
             HttpServletRequest request
     ) {
-        String clientIp = request.getHeader("X-Real-IP");
-
-        if (clientIp == null || clientIp.isBlank()) {
-            clientIp = request.getRemoteAddr();
-        } else {
-            clientIp = clientIp.split(",", 2)[0].trim();
-
-            if (clientIp.isBlank()) {
-                clientIp = request.getRemoteAddr();
-            }
-        }
-
+        String clientIp = request.getRemoteAddr();
         String rateLimitKey = LOGIN_RATE_LIMIT_KEY_PREFIX + clientIp;
 
-        if (!rateLimitService.isAllowed(
-                rateLimitKey,
-                LOGIN_MAX_REQUESTS,
-                LOGIN_WINDOW
-        )) {
+        if (!rateLimitService.isAllowed(rateLimitKey, LOGIN_MAX_REQUESTS, LOGIN_WINDOW)) {
             throw new ResponseStatusException(
                     HttpStatus.TOO_MANY_REQUESTS,
-                    "Too many login attempts. Please try again in one minute."
-            );
+                    "Too many login attempts. Please try again in one minute.");
         }
 
         return authService.verify(loginRequest);
@@ -92,10 +75,7 @@ public class AuthController {
             );
 
             return org.springframework.http.ResponseEntity.ok(
-                    Map.of(
-                            "message",
-                            "Password reset successfully. You can now sign in."
-                    )
+                    Map.of("message", "Password reset successfully. You can now sign in.")
             );
         } catch (IllegalArgumentException e) {
             return org.springframework.http.ResponseEntity.badRequest().body(

@@ -59,7 +59,11 @@ public class AccountService {
         System.out.println("==========================================");
     }
 
-
+    /**
+     * Create a separate demo funding source so signups do not drain the
+     * escrow reserve. This initial demo issuance is recorded once and is
+     * not repeated on application restarts.
+     */
     @Transactional
     public void createDemoFundingAccount() {
         if (acc_repo.existsByAccountNumber(DEMO_FUNDING_ACCOUNT)) {
@@ -79,9 +83,12 @@ public class AccountService {
         System.out.println("DEMO FUNDING ACCOUNT SEEDED");
     }
 
-
+    /**
+     * Repair zero-ledger user accounts left by older failed signup attempts.
+     * Successfully funded accounts have ledger entries and are not funded again.
+     */
     @Transactional
-    public synchronized void fundPreviouslyUnfundedUserAccounts() {
+    public void fundPreviouslyUnfundedUserAccounts() {
         Account fundingAccount = acc_repo
                 .findByAccountNumber(DEMO_FUNDING_ACCOUNT)
                 .orElseThrow(() ->
@@ -94,8 +101,6 @@ public class AccountService {
             if (ledgerEntryRepository
                     .findByAccountId(userAccount.getId())
                     .isEmpty()) {
-                ensureDemoFundingBalance(fundingAccount);
-
                 ledgerService.transfer(
                         fundingAccount,
                         userAccount,
@@ -111,26 +116,6 @@ public class AccountService {
         }
     }
 
-    private void ensureDemoFundingBalance(Account fundingAccount) {
-        BigDecimal available =
-                ledgerService.getBalance(fundingAccount.getId());
-
-        if (available.compareTo(NEW_USER_STARTING_BALANCE) < 0) {
-            BigDecimal topUp =
-                    NEW_USER_STARTING_BALANCE.subtract(available);
-
-            ledgerService.doCredit(
-                    fundingAccount,
-                    topUp,
-                    0L
-            );
-
-            System.out.println(
-                    "DEMO FUNDING ACCOUNT TOPPED UP FOR SIGNUP"
-            );
-        }
-    }
-
     public Optional<Account> findByAccountNumber(String accountNumber) {
         return acc_repo.findByAccountNumber(accountNumber);
     }
@@ -140,7 +125,7 @@ public class AccountService {
     }
 
     @Transactional
-    public synchronized Account createAccount(
+    public Account createAccount(
             OwnerType ownerType,
             Long ownerId,
             String accountNumber
@@ -166,8 +151,6 @@ public class AccountService {
                                     "DEMO_FUNDING account not found"
                             )
                     );
-
-            ensureDemoFundingBalance(demoFundingAccount);
 
             ledgerService.transfer(
                     demoFundingAccount,

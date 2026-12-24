@@ -60,7 +60,7 @@ function ResetPassword({ token, onBackToLogin }) {
   return (
     <main className="reset-password-shell">
       <section className="reset-password-card">
-        <div className="reset-password-brand"><Logo size={38} withWordmark /></div>
+        <div className="reset-password-brand"><Logo size={58} withWordmark /></div>
         <span className="reset-password-icon"><Icon name={success ? "checkCircle" : "lock"} size={25} /></span>
         <p className="eyebrow">Account recovery</p>
         <h1>{success ? "Password updated" : "Choose a new password"}</h1>

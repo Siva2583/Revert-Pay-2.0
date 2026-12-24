@@ -1,11 +1,12 @@
 package com.revertpay.security;
-import com.revertpay.ledger.LedgerService;
+
 import com.revertpay.account.Account;
 import com.revertpay.account.AccountRepository;
 import com.revertpay.account.OwnerType;
 import com.revertpay.escrow.EscrowRepository;
 import com.revertpay.escrow.EscrowStatus;
 import com.revertpay.escrow.EscrowTransaction;
+import com.revertpay.ledger.LedgerService;
 import com.revertpay.user.Role;
 import com.revertpay.user.User;
 import com.revertpay.user.UserRepository;
@@ -28,26 +29,31 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/**
- * Proves the resume claim: "integration tests confirm non-owners cannot fund or
- * confirm delivery".
- *
- * <p>Full application context plus the real Spring Security filter chain, so a real JWT
- * travels MockMvc -> JwtAuthenticationFilter -> @PreAuthorize SpEL -> controller. This is
- * the only layer that can prove the wiring, which a Mockito test of the ownership helper
- * cannot.
- */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class EscrowAuthorizationIntegrationTest {
-    @Autowired private LedgerService ledgerService;
-    @Autowired private MockMvc mockMvc;
-    @Autowired private UserRepository userRepository;
-    @Autowired private AccountRepository accountRepository;
-    @Autowired private EscrowRepository escrowRepository;
-    @Autowired private JwtService jwtService;
-    @Autowired private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private LedgerService ledgerService;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private AccountRepository accountRepository;
+
+    @Autowired
+    private EscrowRepository escrowRepository;
+
+    @Autowired
+    private JwtService jwtService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private User buyer;
     private User seller;
@@ -63,8 +69,6 @@ class EscrowAuthorizationIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
 
         tx.executeWithoutResult(status -> {
-            // role must be set BEFORE saveAndFlush: users.role is NOT NULL and
-            // saveAndFlush fires the INSERT immediately.
             buyer = new User("Buyer", "b-" + suffix + "@test.local", "x");
             buyer.setRole(Role.BUYER);
             buyer = userRepository.saveAndFlush(buyer);
@@ -77,19 +81,43 @@ class EscrowAuthorizationIntegrationTest {
             stranger.setRole(Role.BUYER);
             stranger = userRepository.saveAndFlush(stranger);
 
-                   Account buyerAccount = accountRepository.saveAndFlush(
-                                   new Account(OwnerType.USER, buyer.getId(), "ACC" + buyer.getId()));
-          Account mintAccount = accountRepository.saveAndFlush(
-                                        new Account(OwnerType.SYSTEM, 900_004L, "TEST-MINT-" + suffix));
+            Account buyerAccount = accountRepository.saveAndFlush(
+                    new Account(
+                            OwnerType.USER,
+                            buyer.getId(),
+                            "ACC" + buyer.getId()
+                    )
+            );
 
-                               long seedRef = Math.abs(System.nanoTime());
-                       ledgerService.doCredit(mintAccount, new BigDecimal("500.00"), seedRef);
-                       ledgerService.transfer(mintAccount, buyerAccount, new BigDecimal("500.00"), seedRef);
-                    accountRepository.saveAndFlush(
-                            new Account(OwnerType.USER, seller.getId(), "ACC" + seller.getId()));
+            Account mintAccount = accountRepository.saveAndFlush(
+                    new Account(
+                            OwnerType.SYSTEM,
+                            900_004L,
+                            "TEST-MINT-" + suffix
+                    )
+            );
+
+            long seedRef = Math.abs(System.nanoTime());
+            ledgerService.doCredit(mintAccount, new BigDecimal("500.00"), seedRef);
+            ledgerService.transfer(
+                    mintAccount,
+                    buyerAccount,
+                    new BigDecimal("500.00"),
+                    seedRef
+            );
+
+            accountRepository.saveAndFlush(
+                    new Account(
+                            OwnerType.USER,
+                            seller.getId(),
+                            "ACC" + seller.getId()
+                    )
+            );
+
             if (accountRepository.findByAccountNumber("ESCROW_HOLDING").isEmpty()) {
                 accountRepository.saveAndFlush(
-                        new Account(OwnerType.SYSTEM, 0L, "ESCROW_HOLDING"));
+                        new Account(OwnerType.SYSTEM, 0L, "ESCROW_HOLDING")
+                );
             }
 
             EscrowTransaction escrow = new EscrowTransaction();
@@ -105,8 +133,6 @@ class EscrowAuthorizationIntegrationTest {
             escrowId = escrowRepository.saveAndFlush(escrow).getId();
         });
 
-        // Outside the transaction: the users are committed, so the ids are real
-        // and generateToken can embed them.
         buyerToken = "Bearer " + jwtService.generateToken(buyer);
         sellerToken = "Bearer " + jwtService.generateToken(seller);
         strangerToken = "Bearer " + jwtService.generateToken(stranger);
@@ -122,9 +148,11 @@ class EscrowAuthorizationIntegrationTest {
         mockMvc.perform(get("/api/accounts/{accountNumber}", buyerAccountNumber)
                         .header("Authorization", buyerToken))
                 .andExpect(status().isOk());
+
         mockMvc.perform(get("/api/accounts/{accountNumber}/ledger", buyerAccountNumber)
                         .header("Authorization", buyerToken))
                 .andExpect(status().isOk());
+
         mockMvc.perform(get("/api/accounts/{accountNumber}/balance", buyerAccountNumber)
                         .header("Authorization", buyerToken))
                 .andExpect(status().isOk());
@@ -138,9 +166,11 @@ class EscrowAuthorizationIntegrationTest {
         mockMvc.perform(get("/api/accounts/{accountNumber}", buyerAccountNumber)
                         .header("Authorization", strangerToken))
                 .andExpect(status().isForbidden());
+
         mockMvc.perform(get("/api/accounts/{accountNumber}/ledger", buyerAccountNumber)
                         .header("Authorization", strangerToken))
                 .andExpect(status().isForbidden());
+
         mockMvc.perform(get("/api/accounts/{accountNumber}/balance", buyerAccountNumber)
                         .header("Authorization", strangerToken))
                 .andExpect(status().isForbidden());
@@ -239,11 +269,6 @@ class EscrowAuthorizationIntegrationTest {
     @Test
     @DisplayName("DISPUTE/raise: a non-buyer is denied -> 403")
     void strangerCannotRaiseDispute() throws Exception {
-        // raiseDispute has NO @PreAuthorize, so the denial is thrown by service code
-        // *inside* the controller and resolved by @RestControllerAdvice. That path is
-        // downstream of ExceptionTranslationFilter, so the advice's mapping is what the
-        // client sees — which is why GlobalExceptionHandler has an AccessDeniedException
-        // handler. Before that handler existed this returned 500.
         mockMvc.perform(post("/api/escrow/{id}/dispute", escrowId)
                         .header("Authorization", strangerToken)
                         .contentType("application/json")
