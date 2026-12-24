@@ -1,15 +1,16 @@
 package com.revertpay.user;
 
-import com.revertpay.account.Account;
 import com.revertpay.account.AccountService;
 import com.revertpay.account.OwnerType;
 import com.revertpay.dto.LoginRequest;
 import com.revertpay.dto.RegisterRequest;
 import com.revertpay.security.JwtService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @RequiredArgsConstructor
@@ -24,6 +25,13 @@ public class AuthService {
             new BCryptPasswordEncoder();
 
     public void register(RegisterRequest request) {
+
+        if (request.getRole() != Role.BUYER && request.getRole() != Role.SELLER) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Self-registration is available only for buyers and sellers"
+            );
+        }
 
         if (userRepository.existsByEmail(request.getEmail())) {
             throw new RuntimeException("Email already registered");
@@ -42,21 +50,14 @@ public class AuthService {
 
         User savedUser = userRepository.save(user);
 
-        //System.out.println("USER SAVED: " + savedUser.getId());
-
         if (request.getRole() == Role.BUYER
                 || request.getRole() == Role.SELLER) {
-
             accountService.createAccount(
                     OwnerType.USER,
                     savedUser.getId(),
                     "ACC" + savedUser.getId()
             );
         }
-
-//        System.out.println(
-//                "ACCOUNT CREATED: " + createdAccount.getAccountNumber()
-//        );
     }
 
     public String verify(LoginRequest loginRequest) {
@@ -71,29 +72,22 @@ public class AuthService {
         boolean passwordMatches;
 
         if (storedHash.startsWith("{bcrypt}")) {
-
             passwordMatches = passwordEncoder.matches(
                     loginRequest.getPassword(),
                     storedHash
             );
-
         } else if (storedHash.startsWith("{argon2}")) {
-
             passwordMatches = passwordEncoder.matches(
                     loginRequest.getPassword(),
                     storedHash
             );
-
         } else if (storedHash.startsWith("$2a$")
                 || storedHash.startsWith("$2b$")
                 || storedHash.startsWith("$2y$")) {
-
-            // Legacy BCrypt hashes without a Spring Security prefix.
             passwordMatches = legacyBcrypt.matches(
                     loginRequest.getPassword(),
                     storedHash
             );
-
         } else {
             throw new RuntimeException("Invalid email or password");
         }
@@ -102,7 +96,6 @@ public class AuthService {
             throw new RuntimeException("Invalid email or password");
         }
 
-        // Upgrade a legacy BCrypt hash after successful verification.
         if (!storedHash.startsWith("{argon2}")) {
             user.setPassword(
                     passwordEncoder.encode(loginRequest.getPassword())

@@ -1,0 +1,7 @@
+{$DOMAIN} {
+    encode zstd gzip
+
+    # Caddy terminates HTTPS and forwards browser requests to the frontend's
+    # same-origin Nginx proxy. Nginx routes /api requests to the private backend.
+    reverse_proxy frontend:80
+}

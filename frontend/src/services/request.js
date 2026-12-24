@@ -1,5 +1,11 @@
 import { getErrorMessage, readResponse } from "../utils/formatters";
 
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+
+export function apiUrl(path) {
+  return `${API_BASE_URL}${path}`;
+}
+
 export class ApiError extends Error {
   constructor(message, status, data) {
     super(message);
@@ -10,15 +16,15 @@ export class ApiError extends Error {
 }
 
 export async function apiRequest(
-  path,
-  {
-    token,
-    method = "GET",
-    body,
-    headers = {},
-    signal,
-    fallbackMessage = "The request could not be completed.",
-  } = {}
+    path,
+    {
+      token,
+      method = "GET",
+      body,
+      headers = {},
+      signal,
+      fallbackMessage = "The request could not be completed.",
+    } = {}
 ) {
   const requestHeaders = { ...headers };
 
@@ -37,7 +43,7 @@ export async function apiRequest(
     requestHeaders["Content-Type"] = "application/json";
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(apiUrl(path), {
     method,
     headers: requestHeaders,
     body: requestBody,
@@ -48,9 +54,9 @@ export async function apiRequest(
 
   if (!response.ok) {
     throw new ApiError(
-      getErrorMessage(data, fallbackMessage, response.status),
-      response.status,
-      data
+        getErrorMessage(data, fallbackMessage, response.status),
+        response.status,
+        data
     );
   }
 

@@ -17,9 +17,9 @@ COPY --from=build /app/target/*.jar ./app.jar
 
 USER appuser
 
-EXPOSE 8080
+EXPOSE 10000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD curl -f http://localhost:8080/actuator/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD-SHELL curl -fsS "http://localhost:${PORT:-8080}/actuator/health" || exit 1
 
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-Duser.timezone=Asia/Kolkata", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=60.0", "-Duser.timezone=Asia/Kolkata", "-jar", "app.jar"]

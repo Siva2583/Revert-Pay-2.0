@@ -1,0 +1,24 @@
+.demo-notice {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 0.7rem 1rem;
+    border: 1px solid #ead6a4;
+    border-radius: 0.75rem;
+    background: #fff8e8;
+    color: #58431a;
+    font-size: 0.82rem;
+    line-height: 1.45;
+}
+
+.demo-notice strong {
+    font-weight: 750;
+}
+
+.demo-notice--auth {
+    max-width: 42rem;
+    margin: 1rem auto;
+}
+
+.demo-notice--workspace {
+    margin: 0 0 1rem;
+}
