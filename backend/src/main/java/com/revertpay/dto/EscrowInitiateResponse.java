@@ -8,7 +8,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 
 @Getter
 @Setter
@@ -25,5 +25,5 @@ public class EscrowInitiateResponse {
     @NotBlank
     public EscrowStatus status;
 
-    public LocalDateTime confirmationDeadline;
+    public OffsetDateTime confirmationDeadline;
 }

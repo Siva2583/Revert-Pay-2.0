@@ -23,6 +23,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -143,9 +145,13 @@ public class EscrowService {
         response.setItemName(savedTransaction.getItemName());
         response.setAmount(savedTransaction.getAmount());
         response.setStatus(savedTransaction.getStatus());
-        response.setConfirmationDeadline(savedTransaction.getConfirmationDeadline());
+        response.setConfirmationDeadline(toOffsetDateTime(savedTransaction.getConfirmationDeadline()));
 
         return response;
+    }
+
+    private OffsetDateTime toOffsetDateTime(LocalDateTime deadline) {
+        return deadline == null ? null : deadline.atZone(ZoneId.systemDefault()).toOffsetDateTime();
     }
 
     private String generateRequestHash(EscrowInitiateRequest req){
@@ -208,7 +214,7 @@ public class EscrowService {
         response.setItemName(savedTransaction.getItemName());
         response.setAmount(savedTransaction.getAmount());
         response.setStatus(savedTransaction.getStatus());
-        response.setConfirmationDeadline(savedTransaction.getConfirmationDeadline());
+        response.setConfirmationDeadline(toOffsetDateTime(savedTransaction.getConfirmationDeadline()));
 
         return response;
     }
@@ -228,7 +234,7 @@ public class EscrowService {
         response.setItemName(transaction.getItemName());
         response.setAmount(transaction.getAmount());
         response.setStatus(transaction.getStatus());
-        response.setConfirmationDeadline(transaction.getConfirmationDeadline());
+        response.setConfirmationDeadline(toOffsetDateTime(transaction.getConfirmationDeadline()));
 
         return response;
     }
@@ -306,8 +312,7 @@ public class EscrowService {
         escrowTransaction.setRequestHash(requestHash);
         LocalDateTime now = LocalDateTime.now();
         escrowTransaction.setCreatedAt(now);
-        //escrowTransaction.setConfirmationDeadline(now.plusSeconds(40));
-        escrowTransaction.setConfirmationDeadline(now.plusSeconds(40).truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+        escrowTransaction.setConfirmationDeadline(now.plusMinutes(5).truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
 
         EscrowTransaction savedEscrow = escrowRepository.save(escrowTransaction);
         Long eid = savedEscrow.getId();
@@ -325,7 +330,7 @@ public class EscrowService {
         res.setSellername(seller.getName());
         res.setAmount(savedEscrow.getAmount());
         res.setItemName(savedEscrow.getItemName());
-        res.setConfirmationDeadline(savedEscrow.getConfirmationDeadline());
+        res.setConfirmationDeadline(toOffsetDateTime(savedEscrow.getConfirmationDeadline()));
 
         return res;
     }
@@ -408,10 +413,11 @@ public class EscrowService {
         response.setItemName(savedTransaction.getItemName());
         response.setAmount(savedTransaction.getAmount());
         response.setStatus(savedTransaction.getStatus());
-        response.setConfirmationDeadline(savedTransaction.getConfirmationDeadline());
+        response.setConfirmationDeadline(toOffsetDateTime(savedTransaction.getConfirmationDeadline()));
 
         return response;
     }
+
     @Transactional
     public void shipTransaction(Long id, String token) {
         if(!jwtService.isTokenValid(token)) throw new RuntimeException("Invalid Token!!");

@@ -232,7 +232,7 @@ function EscrowInitiate({ token, setToast, setPage }) {
               {result.status === "PAYMENT_INITIATED" && confirmDeadline && (
                   countdown.expired ? (
                       <Alert tone="warning" title="Confirmation window expired">
-                        <p>The 40-second confirmation window has passed. This payment can no longer be confirmed or declined.</p>
+                        <p>The 5-minute confirmation window has passed. This payment can no longer be confirmed or declined.</p>
                       </Alert>
                   ) : (
                       <Alert tone="info" title="Confirm before the timer ends">
