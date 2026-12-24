@@ -7,7 +7,6 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
-
 @SpringBootApplication
 @EnableScheduling
 public class RevertPayApplication {
@@ -15,10 +14,13 @@ public class RevertPayApplication {
     public static void main(String[] args) {
         SpringApplication.run(RevertPayApplication.class, args);
     }
+
     @Bean
     CommandLineRunner createSystemAccount(AccountService accountService) {
         return args -> {
             accountService.createEscrowHoldingAccount();
+            accountService.createDemoFundingAccount();
+            accountService.fundPreviouslyUnfundedUserAccounts();
         };
     }
 }

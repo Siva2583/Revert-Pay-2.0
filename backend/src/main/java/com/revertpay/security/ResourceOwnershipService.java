@@ -1,5 +1,8 @@
 package com.revertpay.security;
 
+import com.revertpay.account.Account;
+import com.revertpay.account.AccountRepository;
+import com.revertpay.account.OwnerType;
 import com.revertpay.dispute.Dispute;
 import com.revertpay.dispute.DisputeRepository;
 import com.revertpay.escrow.EscrowRepository;
@@ -15,12 +18,30 @@ public class ResourceOwnershipService {
 
     private final EscrowRepository escrowRepository;
     private final DisputeRepository disputeRepository;
+    private final AccountRepository accountRepository;
+
+    public boolean isAccountOwner(
+            String accountNumber,
+            Authentication authentication
+    ) {
+        User user = getAuthenticatedUser(authentication);
+        if (user == null || accountNumber == null) {
+            return false;
+        }
+
+        return accountRepository.findByAccountNumber(accountNumber)
+                .filter(account -> account.getOwnerType() == OwnerType.USER)
+                .map(Account::getOwnerId)
+                .map(ownerId -> ownerId.equals(user.getId()))
+                .orElse(false);
+    }
+
     public boolean isBuyer(Long escrowId, Authentication authentication) {
         User user = getAuthenticatedUser(authentication);
-
         if (user == null) {
             return false;
         }
+
         return escrowRepository.findById(escrowId)
                 .map(EscrowTransaction::getBuyer)
                 .map(buyer -> buyer.getId().equals(user.getId()))
@@ -29,7 +50,6 @@ public class ResourceOwnershipService {
 
     public boolean isSeller(Long escrowId, Authentication authentication) {
         User user = getAuthenticatedUser(authentication);
-
         if (user == null) {
             return false;
         }
@@ -45,7 +65,6 @@ public class ResourceOwnershipService {
             Authentication authentication
     ) {
         User user = getAuthenticatedUser(authentication);
-
         if (user == null) {
             return false;
         }

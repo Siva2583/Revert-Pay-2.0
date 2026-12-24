@@ -49,7 +49,7 @@ function Sidebar({ page, setPage, logout, role, open, onClose }) {
         aria-label="Application navigation"
       >
         <div className="sidebar-brand">
-          <Logo size={38} />
+          <Logo size={52} />
           <div className="sidebar-brand-copy">
             <strong>RevertPay</strong>
             <span>Financial operations</span>
