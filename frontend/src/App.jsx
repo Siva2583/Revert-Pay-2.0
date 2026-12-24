@@ -3,6 +3,7 @@ import "./App.css";
 import "./styles/editorial.css";
 import "./styles/workspace.css";
 import "./styles/notifications.css";
+
 import AuthScreen from "./components/AuthScreen";
 import ResetPassword from "./components/ResetPassword";
 import Sidebar from "./components/Sidebar";
@@ -17,6 +18,7 @@ import SellerEscrows from "./components/SellerEscrows";
 import BuyerEscrows from "./components/BuyerEscrows";
 import AdminEscrows from "./components/AdminEscrows";
 import AdminLedger from "./components/AdminLedger";
+import DemoNotice from "./components/DemoNotice";
 import { getRoleFromToken } from "./utils/auth";
 import { getAllowedPages } from "./utils/navigation";
 
@@ -64,78 +66,89 @@ function App() {
 
   if (isResetPasswordPage) {
     return (
-      <ResetPassword
-        token={resetToken}
-        onBackToLogin={() => {
-          localStorage.removeItem("token");
-          window.location.replace("/");
-        }}
-      />
+        <>
+          <DemoNotice variant="auth" />
+          <ResetPassword
+              token={resetToken}
+              onBackToLogin={() => {
+                localStorage.removeItem("token");
+                window.location.replace("/");
+              }}
+          />
+        </>
     );
   }
 
   if (!token) {
-    return <AuthScreen onLogin={login} />;
+    return (
+        <>
+          <DemoNotice variant="auth" />
+          <AuthScreen onLogin={login} />
+        </>
+    );
   }
 
   return (
-    <div className="app-shell">
-      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <div className="app-shell">
+        <a className="skip-link" href="#main-content">
+          Skip to main content
+        </a>
 
-      <Sidebar
-        page={activePage}
-        setPage={navigate}
-        logout={logout}
-        role={role}
-        open={navigationOpen}
-        onClose={closeNavigation}
-      />
-
-      <main className="main-workspace" id="main-content" tabIndex={-1}>
-        <Header
-          page={activePage}
-          role={role}
-          token={token}
-          onOpenNavigation={() => setNavigationOpen(true)}
+        <Sidebar
+            page={activePage}
+            setPage={navigate}
+            logout={logout}
+            role={role}
+            open={navigationOpen}
+            onClose={closeNavigation}
         />
 
-        <div className="workspace-content">
-          {activePage === "overview" && (
-            <Overview token={token} role={role} setPage={navigate} />
-          )}
+        <main className="main-workspace" id="main-content" tabIndex={-1}>
+          <DemoNotice variant="workspace" />
+          <Header
+              page={activePage}
+              role={role}
+              token={token}
+              onOpenNavigation={() => setNavigationOpen(true)}
+          />
 
-          {activePage === "accounts" && (
-            <AccountLookup token={token} setToast={setToast} />
-          )}
+          <div className="workspace-content">
+            {activePage === "overview" && (
+                <Overview token={token} role={role} setPage={navigate} />
+            )}
 
-          {activePage === "create" && (
-            <CreateAccount token={token} setToast={setToast} setPage={navigate} />
-          )}
+            {activePage === "accounts" && (
+                <AccountLookup token={token} setToast={setToast} />
+            )}
 
-          {activePage === "escrow" && (
-            <EscrowInitiate token={token} setToast={setToast} setPage={navigate} />
-          )}
+            {activePage === "create" && (
+                <CreateAccount token={token} setToast={setToast} setPage={navigate} />
+            )}
 
-          {activePage === "seller-escrows" && (
-            <SellerEscrows token={token} setToast={setToast} />
-          )}
+            {activePage === "escrow" && (
+                <EscrowInitiate token={token} setToast={setToast} setPage={navigate} />
+            )}
 
-          {activePage === "buyer-escrows" && (
-            <BuyerEscrows token={token} setToast={setToast} setPage={navigate} />
-          )}
+            {activePage === "seller-escrows" && (
+                <SellerEscrows token={token} setToast={setToast} />
+            )}
 
-          {activePage === "admin-escrows" && (
-            <AdminEscrows token={token} setToast={setToast} />
-          )}
+            {activePage === "buyer-escrows" && (
+                <BuyerEscrows token={token} setToast={setToast} setPage={navigate} />
+            )}
 
-          {activePage === "admin-ledger" && <AdminLedger token={token} />}
+            {activePage === "admin-escrows" && (
+                <AdminEscrows token={token} setToast={setToast} />
+            )}
 
-          {activePage === "my-account" && <MyAccount token={token} />}
-        </div>
-      </main>
+            {activePage === "admin-ledger" && <AdminLedger token={token} />}
 
-      <Toast toast={toast} closeToast={() => setToast(null)} />
-    </div>
+            {activePage === "my-account" && <MyAccount token={token} />}
+          </div>
+        </main>
+
+        <Toast toast={toast} closeToast={() => setToast(null)} />
+      </div>
   );
 }
 
