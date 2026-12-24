@@ -20,6 +20,6 @@ USER appuser
 EXPOSE 10000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD-SHELL curl -fsS "http://localhost:${PORT:-8080}/actuator/health" || exit 1
+  CMD curl -fsS "http://localhost:${PORT:-8080}/actuator/health" || exit 1
 
 ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=60.0", "-Duser.timezone=Asia/Kolkata", "-jar", "app.jar"]
