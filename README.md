@@ -4,12 +4,11 @@
 
 # RevertPay 2.0
 
-RevertPay 2.0 is a full-stack escrow and double-entry ledger platform built with Spring Boot (Java 25), PostgreSQL 16, Redis, Apache Kafka, and React (Vite).
 ### A full-stack escrow simulation built around clear state transitions, balanced ledgers, and durable events.
 
 **React + Spring Boot + PostgreSQL + Redis + Kafka**
 
-[API health](https://revertpay-demo-api.onrender.com/actuator/health) · [Animated system flow (SVG)](docs/assets/revertpay-system-flow.svg) · [Escrow flow (SVG)](docs/assets/revertpay-escrow-rail.svg) · [Learning guide](docs/learning/README.md) · [Deployment guide](docs/deployment/oracle-vm.md)
+[API health](https://revertpay-demo-api.onrender.com/actuator/health) · [Animated system flow (SVG)](docs/assets/revertpay-system-flow.svg) · [Escrow flow (SVG)](docs/assets/revertpay-escrow-rail.svg) · [Live App](https://revertpay-demo-frontend.onrender.com/)
 
 </div>
 
@@ -60,16 +59,16 @@ The project is designed to make important backend and full-stack concepts visibl
 
 ## System flow
 
-The animated SVG diagrams use moving light markers along the application and escrow routes. Open the SVG directly in a modern browser to see the animation; some previewers may show only a still frame.
+The animated SVG below follows the application from the people using it through the web workspace and API, event delivery, escrow transitions, and ledger outcomes. The escrow lifecycle diagram gives a closer view of the confirmation, funding, shipment, release, and dispute paths. Open either SVG directly in a modern browser to see its animation; some previewers may show a still frame.
 
 <p align="center">
-  <img src="docs/assets/revertpay-system-flow.svg" alt="Animated SVG system flow: light markers move from user actions through the React app, Spring Boot API, event pipeline, escrow state changes, and ledger movements" width="100%">
+  <img src="docs/assets/revertpay-system-flow.svg" alt="Animated RevertPay system flow showing users, frontend, backend, databases, Kafka event delivery, escrow states, and ledger movements" width="100%">
 </p>
 
 ### Escrow lifecycle flow
 
 <p align="center">
-  <img src="docs/assets/revertpay-escrow-rail.svg" alt="Animated SVG escrow lifecycle: a moving marker follows payment initiation, confirmation, funding, shipment, release, dispute review, refund, and balanced ledger movements" width="100%">
+  <img src="docs/assets/revertpay-escrow-rail.svg" alt="Animated RevertPay escrow lifecycle showing confirmation, funding, shipment, release, dispute review, refund, and ledger movements" width="100%">
 </p>
 
 - Full-system diagram source: [`docs/assets/revertpay-system-flow.svg`](docs/assets/revertpay-system-flow.svg)
@@ -126,19 +125,8 @@ The application models a double-entry ledger for demonstration purposes:
 
 These mechanics illustrate ledger concepts only. They do not represent real funds, custody, settlement, banking, or production-grade financial correctness.
 
-## Architecture
 ## Roles and permissions
 
-```mermaid
-flowchart LR
-    UI[React Frontend] -->|/api| API[Spring Boot API]
-    API -->|JPA + Locks| PG[(PostgreSQL 16)]
-    API -->|Lua Locks / Rate Limit / Cache| RD[(Redis 7)]
-    API -->|Same DB Tx| OB[(outbox_event)]
-    OB -->|SELECT FOR UPDATE SKIP LOCKED| PUB[OutboxPublisher]
-    PUB -->|revertpay.escrow.events| KF[(Kafka)]
-    KF --> CON[EscrowEventConsumer]
-    CON -->|Idempotent| AL[(audit_log)]
 | Role | Intended demo capabilities |
 |---|---|
 | Buyer | Initiate and review escrows, confirm or decline an initiation, fund an eligible escrow, confirm delivery, raise a dispute, and view their own account information and notifications. |
@@ -203,20 +191,6 @@ This path is asynchronous. A successful browser action does not by itself prove 
 └── .github/workflows/        CI checks
 ```
 
-## Escrow State Machine
-
-```mermaid
-stateDiagram-v2
-    [*] --> PAYMENT_INITIATED
-    PAYMENT_INITIATED --> CREATED
-    PAYMENT_INITIATED --> CANCELLED
-    PAYMENT_INITIATED --> EXPIRED
-    CREATED --> FUNDED
-    FUNDED --> SHIPPED
-    SHIPPED --> RELEASED
-    SHIPPED --> UNDER_REVIEW
-    UNDER_REVIEW --> RELEASED
-    UNDER_REVIEW --> REFUNDED
 ## Run locally with Docker Compose
 
 ### Requirements
@@ -233,43 +207,23 @@ cd Revert-Pay-2.0
 docker compose up --build
 ```
 
-## Key Engineering Decisions
 The first build can take several minutes while Docker downloads base images and builds the frontend and API. Once the services report healthy, open:
 
-- **Redis Distributed Locks on top of DB Locks:** `RedisLockService` uses a Lua compare-and-delete script (`setIfAbsent` with TTL) to serialize concurrent escrow transitions across multiple backend replicas before hitting PostgreSQL row locks.
-- **Transactional Outbox Pattern:** Escrow state changes write to `outbox_event` in the same database transaction. `OutboxPublisher` polls with `FOR UPDATE SKIP LOCKED` and publishes to Kafka with `acks=all` and idempotence enabled, while `EscrowEventConsumer` deduplicates via `processed_event` before writing `audit_log`.
 - **Web app:** <http://localhost:3000>
 - **API:** <http://localhost:8080>
 - **API health:** <http://localhost:8080/actuator/health>
 
-## Running Locally with Docker Compose
 Register separate buyer and seller demo accounts to try the workflow. Use only fictional data. Promote a controlled account to Admin only through the trusted database process described in [Admin setup](#admin-setup); there is no public Admin registration flow.
 
-1. Copy `.env.example` to `.env` and fill in your values.
-2. Start the full stack:
-   ```bash
-   docker compose up --build
-   ```
-3. Access the frontend at `http://localhost:3000` and the backend at `http://localhost:8080`.
 Useful local commands:
 
-## Running Tests
 ```bash
 # Start or rebuild the local services
 docker compose up --build
 
-- **Backend:**
-  ```bash
-  mvn -f backend/pom.xml test
-  ```
-- **Frontend:**
-  ```bash
-  cd frontend && npm ci && npm run lint && npm run build
-  ```
 # See service state
 docker compose ps
 
-## Kubernetes Deployment
 # Follow service logs
 docker compose logs -f backend
 
@@ -281,7 +235,7 @@ docker compose down
 
 To also remove the local named volumes and reset local demo data, use `docker compose down --volumes`. This deletes local container data; do not run it if you need to preserve that data.
 
-> **Network safety:** the plain `docker-compose.yml` is for local development and publishes developer ports on the host. Do not use it as a public-VM configuration. Never expose PostgreSQL, Redis, Kafka, or the backend directly to the public internet. The production-oriented Compose scaffold keeps application services on private Docker networks and publishes the Caddy HTTPS edge only.
+> **Network safety:** the plain `docker-compose.yml` is for local development and publishes developer ports on the host. Do not use it as a public-VM configuration. Never expose PostgreSQL, Redis, Kafka, or the backend directly to the public internet. The production-oriented Compose file keeps application services on private Docker networks and publishes the Caddy HTTPS edge only.
 
 ## Run the frontend separately
 
@@ -298,13 +252,11 @@ The development server prints its local URL when it starts. Vite proxies `/api` 
 Available frontend checks, run from `frontend/`:
 
 ```bash
-kubectl apply -k k8s/
 npm run lint
 npm run test:render
 npm run build
 ```
 
-## API Overview
 `test:render` is a server-render smoke check, not a replacement for browser-based end-to-end testing.
 
 ## Run the backend separately
@@ -486,8 +438,4 @@ Before sharing a change, run the relevant frontend or backend checks described i
 
 **Built to make the full lifecycle visible: request → confirmation → ledger movement → outcome → notification.**
 
-- `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`
-- `POST /api/escrows`, `POST /api/escrows/{id}/fund`, `POST /api/escrows/{id}/ship`, `POST /api/escrows/{id}/release`
-- `POST /api/disputes`, `POST /api/disputes/{id}/resolve`
-- `GET /actuator/health`
 </div>
