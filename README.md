@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="frontend/public/revertpay-logo.jxr" alt="RevertPay logo" width="88" height="88">
+<img src="revertpay-logo.png" alt="RevertPay logo" width="88" height="88">
 
 # RevertPay 2.0
 
