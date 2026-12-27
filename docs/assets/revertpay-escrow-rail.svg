@@ -127,7 +127,7 @@
 
       <rect x="270" y="210" width="200" height="64" rx="14" fill="#0B100D" stroke="#30955B" stroke-width="1.5"/>
       <text x="370" y="237" fill="#F1F5F2" font-size="13" font-weight="700" letter-spacing="1">CREATED</text>
-      <text x="370" y="258" fill="#8FA298" font-size="9.5">Confirmed within 40s</text>
+      <text x="370" y="258" fill="#8FA298" font-size="9.5">Confirmed within 5 minutes</text>
 
       <rect x="500" y="210" width="200" height="64" rx="14" fill="#0B100D" stroke="#4D8C68" stroke-width="1.5"/>
       <text x="600" y="237" fill="#F1F5F2" font-size="13" font-weight="700" letter-spacing="1">FUNDED</text>
@@ -145,10 +145,10 @@
     <!-- Branch labels -->
     <g font-size="9" letter-spacing="0.8">
       <rect x="66" y="309" width="122" height="20" rx="10" fill="#0B100D" stroke="#26372D"/>
-      <text x="127" y="323" text-anchor="middle" fill="#8FA298">DECLINE ≤40s</text>
+      <text x="127" y="323" text-anchor="middle" fill="#8FA298">DECLINE ≤5m</text>
 
       <rect x="245" y="306" width="170" height="20" rx="10" fill="#0B100D" stroke="#3F3826"/>
-      <text x="330" y="320" text-anchor="middle" fill="#B9A98E">40s TIMEOUT · 5s POLL</text>
+      <text x="330" y="320" text-anchor="middle" fill="#B9A98E">5m TIMEOUT · 5s POLL</text>
 
       <rect x="805" y="309" width="142" height="20" rx="10" fill="#0B100D" stroke="#3F3826"/>
       <text x="876" y="323" text-anchor="middle" fill="#C6A15B">BUYER DISPUTES</text>
