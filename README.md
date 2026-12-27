@@ -8,7 +8,7 @@
 
 **React + Spring Boot + PostgreSQL + Redis + Kafka**
 
-[API health](https://revertpay-demo-api.onrender.com/actuator/health) · [System flow](docs/assets/revertpay-system-flow.svg) · [Learning guide](docs/learning/README.md) · [Deployment guide](docs/deployment/oracle-vm.md)
+[API health](https://revertpay-demo-api.onrender.com/actuator/health) · [Animated system flow](docs/assets/revertpay-system-flow.gif) · [SVG source](docs/assets/revertpay-system-flow.svg) · [Learning guide](docs/learning/README.md) · [Deployment guide](docs/deployment/oracle-vm.md)
 
 </div>
 
@@ -19,83 +19,140 @@
 ## Contents
 
 - [Project overview](#project-overview)
+- [What this project demonstrates](#what-this-project-demonstrates)
 - [System flow](#system-flow)
 - [Escrow lifecycle](#escrow-lifecycle)
 - [Ledger and demo balances](#ledger-and-demo-balances)
+- [Roles and permissions](#roles-and-permissions)
+- [Notifications and event delivery](#notifications-and-event-delivery)
 - [Features](#features)
 - [Technology](#technology)
-- [Run locally](#run-locally)
+- [Repository layout](#repository-layout)
+- [Run locally with Docker Compose](#run-locally-with-docker-compose)
+- [Run the frontend separately](#run-the-frontend-separately)
+- [Run the backend separately](#run-the-backend-separately)
+- [Configuration and environment variables](#configuration-and-environment-variables)
 - [API map](#api-map)
 - [Tests and CI](#tests-and-ci)
+- [Troubleshooting](#troubleshooting)
 - [Deployment](#deployment)
 - [Admin setup](#admin-setup)
-- [Repository map](#repository-map)
 - [Safety and limitations](#safety-and-limitations)
+- [Contributing](#contributing)
 
 ## Project overview
 
-RevertPay demonstrates an end-to-end escrow workflow: a buyer initiates a request, both parties can review its progress, funds move into a holding account only after the buyer confirms, and delivery or a dispute determines the final release or refund.
+RevertPay is a learning and portfolio application for exploring an escrow-style workflow across a browser UI, REST API, relational database, ledger, and asynchronous event pipeline. A buyer initiates a request; the participants can review its progress; the buyer confirms before the confirmation deadline; only then can the buyer fund it. After shipment, delivery confirmation, an automatic release, or a dispute determines the final outcome.
 
-The project brings together a React workspace, a Spring Boot REST API, PostgreSQL-backed escrow and ledger records, Redis-backed login rate limiting, and Kafka-based event delivery. It also includes Docker Compose environments, a Render Blueprint, a Caddy reverse-proxy deployment scaffold, Kubernetes manifests, automated checks, and hands-on engineering guides.
+The repository contains a React workspace, a Spring Boot API, PostgreSQL-backed escrow and ledger records, Redis-backed login rate limiting, and Kafka-based event delivery. It also includes local Docker Compose configuration, a Render Blueprint, a Caddy reverse-proxy deployment scaffold, Kubernetes manifests, automated checks, and engineering learning guides.
 
-The goal is to make the important engineering ideas visible: **valid state transitions, authorization, idempotent requests, atomic ledger entries, asynchronous events, and traceable outcomes**.
+The project is designed to make important backend and full-stack concepts visible: **valid state transitions, server-side authorization, idempotent requests, transactional ledger entries, asynchronous events, participant notifications, and traceable outcomes**. It is an educational simulation, not a financial product.
+
+### What this project demonstrates
+
+- **Domain workflow:** explicit states and allowed transitions instead of arbitrary status changes.
+- **Authorization:** role checks and resource-ownership checks for protected operations.
+- **Ledger mechanics:** debit and credit entries written together, with balances derived from ledger history.
+- **Request safety:** idempotency for escrow initiation and database transaction boundaries around changes.
+- **Asynchronous processing:** an outbox publisher and Kafka consumer for event-driven audit and notifications.
+- **Operational basics:** container health checks, health endpoint, local orchestration, deployment scaffolds, and automated checks.
 
 ## System flow
 
-The diagram below follows the application from the people using it through storage and event delivery, then traces the escrow and ledger flows. Its motion is decorative; the complete system is also readable as a static SVG.
+The animation shows activity moving through the application: a request passes from the web workspace to the API, durable events travel through the event pipeline, and escrow transitions connect to ledger outcomes. The GIF is the animated README asset; the SVG is its vector source and may render as a static image in viewers that do not run SVG animation.
 
 <p align="center">
-  <img src="docs/assets/revertpay-system-flow.svg" alt="Animated system diagram showing RevertPay users, frontend, backend, databases, Kafka notifications, escrow states, and double-entry ledger movements" width="100%">
+  <img src="docs/assets/revertpay-system-flow.gif" alt="Animated RevertPay system flow: user actions move through the React app and Spring Boot API, event delivery, escrow states, and double-entry ledger movements" width="100%">
 </p>
 
-An escrow-only lifecycle view is also available in [`docs/assets/revertpay-escrow-rail.svg`](docs/assets/revertpay-escrow-rail.svg).
+- Animated image: [`docs/assets/revertpay-system-flow.gif`](docs/assets/revertpay-system-flow.gif)
+- Editable vector diagram: [`docs/assets/revertpay-system-flow.svg`](docs/assets/revertpay-system-flow.svg)
+- Escrow-only lifecycle diagram: [`docs/assets/revertpay-escrow-rail.svg`](docs/assets/revertpay-escrow-rail.svg)
 
-### Event and notification path
+### How to read the flow
 
-1. A valid escrow transition and its outbox event are recorded together in PostgreSQL.
-2. The outbox publisher sends pending events to the `revertpay.escrow.events` Kafka topic.
-3. The consumer deduplicates events, writes audit information, and creates an in-app notification for the **other escrow participant**.
-4. The frontend requests the user’s notification list and unread count from the API.
+1. A buyer, seller, or administrator uses the React web workspace.
+2. The frontend calls the Spring Boot REST API. The API authenticates requests and checks the caller's role and ownership of the affected resource.
+3. PostgreSQL stores application records, escrow state, ledger movements, and outbox events. Redis supports login-attempt rate limiting.
+4. An outbox publisher sends pending escrow events to Kafka. A consumer handles each event once for the supported processing path, records audit information, and creates participant notifications.
+5. The escrow state determines the valid ledger movement: funding, release, or refund. The resulting entries are inspectable as a demo audit trail.
 
-Kafka credentials and broker settings are environment configuration; keep them private and use credentials for the same Kafka cluster as the configured bootstrap server.
+The diagram is an architecture overview, not a live observability view. The animation is illustrative and does not indicate that any hosted service is currently running or that a transaction is occurring.
 
 ## Escrow lifecycle
 
-| Current state | Action | Result |
+| Current state | Who / action | Result |
 |---|---|---|
-| `PAYMENT_INITIATED` | Buyer confirms before the deadline | `CREATED` — now eligible for funding |
+| `PAYMENT_INITIATED` | Buyer confirms before the deadline | `CREATED` — eligible for funding |
 | `PAYMENT_INITIATED` | Buyer declines | `CANCELLED` — no transfer takes place |
 | `PAYMENT_INITIATED` | Five-minute confirmation deadline passes | `EXPIRED` — no transfer takes place |
 | `CREATED` | Buyer funds the escrow | `FUNDED` — buyer balance moves to escrow holding |
 | `FUNDED` | Seller records shipment | `SHIPPED` |
-| `SHIPPED` | Buyer confirms delivery or the automatic release deadline passes | `RELEASED` — escrow holding moves to seller |
-| `SHIPPED` | Buyer raises a dispute | `UNDER_REVIEW` — the admin can resolve it |
+| `SHIPPED` | Buyer confirms delivery, or automatic release is due | `RELEASED` — escrow holding moves to seller |
+| `SHIPPED` | Buyer raises a dispute | `UNDER_REVIEW` — the dispute can be resolved by an admin |
 | `UNDER_REVIEW` | Admin chooses an outcome | `RELEASED` to seller or `REFUNDED` to buyer |
 
-The API provides the confirmation deadline as a timezone-aware value. The frontend displays a live countdown from that deadline; it does not decide whether an unconfirmed payment can be funded. **Funding is allowed only after the server transitions the escrow to `CREATED`.** The scheduler checks deadline-based work every five seconds.
+The five-minute confirmation window starts when the request is initiated. The API supplies the deadline as a timezone-aware value; the frontend displays a countdown based on that server value. The countdown is informational: **the server, not the browser, decides whether confirmation or funding is allowed**. Funding is allowed only after the server has transitioned the escrow to `CREATED`. Deadline-based scheduler work is checked every five seconds.
+
+### Typical buyer and seller journey
+
+1. The buyer creates an escrow request for a seller.
+2. The seller reviews the request and confirms participation where required by the workflow.
+3. The buyer confirms the request before its five-minute deadline.
+4. The buyer funds the confirmed escrow. This moves demo credits into the escrow holding account.
+5. The seller records shipment.
+6. The buyer confirms delivery, or the configured automatic-release deadline completes the release path.
+7. If a dispute is raised, the escrow moves into review and an administrator records the decision.
+
+A declined or expired initiation does not move funds. A dispute is not a payment reversal mechanism; it is a simulated workflow outcome within this demo.
 
 ## Ledger and demo balances
 
-- Each simulated transfer records a debit and a matching credit using one reference ID.
-- A transfer is performed transactionally and accounts are locked in a stable order to reduce conflicting writes.
-- The escrow holding account separates buyer funding from later seller release or buyer refund.
-- Displayed balances are derived from ledger entries rather than treated as independent mutable totals.
-- Each eligible new user account receives **₹5,000 in fictional demo credits**. The demo funding account can be topped up when needed; the number of signups is not capped by a fixed seed balance.
+The application models a double-entry ledger for demonstration purposes:
 
-These are educational ledger mechanics, not real funds, custody, settlement, or a guarantee of financial correctness for production use.
+- Every simulated transfer writes a debit and matching credit with the same reference ID.
+- Funding moves value from the buyer's demo account to escrow holding.
+- Release moves value from escrow holding to the seller's demo account.
+- Refund moves value from escrow holding back to the buyer's demo account.
+- Ledger transfers are performed transactionally. Account rows are locked in a stable order to reduce conflicting writes.
+- Displayed balances are derived from ledger entries rather than maintained as separate, authoritative balance totals.
+- Each eligible new user account receives **₹5,000 in fictional demo credits**. The demo funding source may be topped up when required; signups are not capped by a fixed total seed balance.
+
+These mechanics illustrate ledger concepts only. They do not represent real funds, custody, settlement, banking, or production-grade financial correctness.
+
+## Roles and permissions
+
+| Role | Intended demo capabilities |
+|---|---|
+| Buyer | Initiate and review escrows, confirm or decline an initiation, fund an eligible escrow, confirm delivery, raise a dispute, and view their own account information and notifications. |
+| Seller | Review assigned escrows, record shipment, respond to a dispute, and view their own account information and notifications. |
+| Admin | Review the administrative escrow/dispute view and resolve disputes or inspect the demo holding-ledger summary. |
+
+Public registration is for buyers and sellers; there is no public Admin registration flow. The API must enforce permissions even when a frontend page or button is hidden. Ownership checks prevent one participant from using another participant's protected resources.
+
+## Notifications and event delivery
+
+Escrow changes can create durable events that are processed asynchronously. The event path is:
+
+1. The application saves the state change and its outbox event in the same PostgreSQL transaction.
+2. The publisher retries pending outbox records and sends them to the `revertpay.escrow.events` Kafka topic.
+3. The consumer deduplicates event IDs, writes audit information, and creates an in-app notification for the **other escrow participant** (buyer or seller). The actor is excluded; Admin notifications are not part of this notification scope.
+4. The frontend fetches the authenticated user's notification list and unread count from the API and can mark an individual notification as read.
+
+This path is asynchronous. A successful browser action does not by itself prove that Kafka processing or notification delivery has completed; verify the API response, database rows, or service logs when diagnosing event delivery. Kafka bootstrap settings and credentials must refer to the same cluster. Keep all broker credentials private and outside source control.
 
 ## Features
 
-| Area | What is included |
+| Area | Included capabilities |
 |---|---|
-| Authentication | Registration, login, JWT-based requests, password-reset endpoints, and a Redis-backed login rate limit |
-| Roles and access | Buyer, seller, and admin workflows with role and resource-ownership checks |
-| Escrow | Initiation, five-minute confirmation window, confirm/decline, funding, shipping, delivery confirmation, expiry, disputes, release, and refund |
+| Authentication | Buyer/seller registration, login, JWT-based API requests, password-reset endpoints, and Redis-backed login rate limiting |
+| Roles and access | Buyer, seller, and admin workflows; role checks; resource-ownership checks; no public Admin registration |
+| Escrow | Initiation, five-minute confirmation window, confirmation/decline, funding, shipping, delivery confirmation, expiry, dispute, response, release, and refund |
 | Ledger | Double-entry transfer records, account and balance lookup, escrow holding ledger, and admin holding-account summary |
-| Notifications | In-app, per-user notifications delivered from escrow events; the actor is excluded and the other buyer/seller is notified |
-| Reliability patterns | Idempotency keys, transactional outbox, Kafka event IDs, consumer deduplication, transaction boundaries, and database row locks |
-| Operations | Actuator health endpoint, container health checks, local Compose stack, Render Blueprint, Caddy deployment scaffold, Kubernetes manifests |
-| Learning material | Test, Docker, Redis, Kafka, Kubernetes, integration, and deployment guides in `docs/` |
+| Notifications | In-app notifications, unread count, per-user read state, event-driven delivery to the other buyer/seller participant |
+| Reliability patterns | Idempotency key, transactional outbox, event IDs, consumer deduplication, database transaction boundaries, and row locks |
+| Operations | Actuator health endpoint, container health checks, local Compose stack, Render Blueprint, Caddy deployment scaffold, and Kubernetes manifests |
+| Learning resources | Test, Docker, Redis, Kafka, integration, Kubernetes, and deployment guides under `docs/` |
 
 ## Technology
 
@@ -107,16 +164,37 @@ These are educational ledger mechanics, not real funds, custody, settlement, or 
 | Cache / rate limiting | Redis 7 |
 | Event transport | Apache Kafka (local Compose uses Kafka 3.9) |
 | Build and packaging | Maven Wrapper, npm, multi-stage Dockerfiles, Docker Compose |
-| Deployment scaffolds | Render Blueprint, Caddy, Kubernetes manifests |
+| Deployment scaffolds | Render Blueprint, Caddy reverse proxy, Kubernetes manifests |
 
-## Run locally
+## Repository layout
+
+```text
+.
+├── backend/                  Spring Boot API, domain logic, and tests
+├── frontend/                 React + Vite application
+├── deploy/                   Caddy reverse-proxy configuration
+├── docs/
+│   ├── assets/               Animated system and escrow diagrams
+│   ├── deployment/           VM deployment notes
+│   ├── learning/             Step-by-step engineering guides
+│   ├── learning-material/    Topic-based learning notes
+│   └── course/               Extended course material and PDFs
+├── k8s/                      Kubernetes manifests
+├── docker-compose.yml        Local development stack
+├── docker-compose.prod.yml   Private-network, Caddy-fronted stack
+├── render.yaml               Render Blueprint
+└── .github/workflows/        CI checks
+```
+
+## Run locally with Docker Compose
 
 ### Requirements
 
-- Docker Engine or Docker Desktop with the Docker Compose v2 plugin
 - Git
+- Docker Engine or Docker Desktop
+- Docker Compose v2 plugin (`docker compose`, not the legacy standalone `docker-compose` command)
 
-The local Compose configuration supplies development-only defaults, so the quickest start is:
+The local Compose configuration supplies development-only defaults. From a terminal:
 
 ```bash
 git clone https://github.com/Siva2583/Revert-Pay-2.0.git
@@ -124,25 +202,39 @@ cd Revert-Pay-2.0
 docker compose up --build
 ```
 
-Wait for the services to report healthy, then open:
+The first build can take several minutes while Docker downloads base images and builds the frontend and API. Once the services report healthy, open:
 
 - **Web app:** <http://localhost:3000>
 - **API:** <http://localhost:8080>
 - **API health:** <http://localhost:8080/actuator/health>
 
-Register separate buyer and seller demo accounts to try the full workflow. An account is created with simulated funds; follow the server-returned statuses and countdown in the UI. Promote a controlled account to admin only through the trusted database process described below—there is no public Admin registration flow.
+Register separate buyer and seller demo accounts to try the workflow. Use only fictional data. Promote a controlled account to Admin only through the trusted database process described in [Admin setup](#admin-setup); there is no public Admin registration flow.
 
-To stop the local stack while preserving its named data volumes:
+Useful local commands:
 
 ```bash
+# Start or rebuild the local services
+docker compose up --build
+
+# See service state
+docker compose ps
+
+# Follow service logs
+docker compose logs -f backend
+
+docker compose logs -f frontend
+
+# Stop services while preserving named database/cache volumes
 docker compose down
 ```
 
-> The plain `docker-compose.yml` file is for local development only. It publishes developer ports on the host. Do not use it on a public VM or expose PostgreSQL, Redis, Kafka, or the backend directly to the internet. The production-oriented Compose file keeps application services on private Docker networks and publishes the Caddy HTTPS edge only.
+To also remove the local named volumes and reset local demo data, use `docker compose down --volumes`. This deletes local container data; do not run it if you need to preserve that data.
 
-### Frontend checks / Vite development server
+> **Network safety:** the plain `docker-compose.yml` is for local development and publishes developer ports on the host. Do not use it as a public-VM configuration. Never expose PostgreSQL, Redis, Kafka, or the backend directly to the public internet. The production-oriented Compose scaffold keeps application services on private Docker networks and publishes the Caddy HTTPS edge only.
 
-With the backend available on `http://localhost:8080`, the frontend can be run separately:
+## Run the frontend separately
+
+Use this option when you want Vite's development server and hot reload. Start the backend and its dependencies first, then in another terminal:
 
 ```bash
 cd frontend
@@ -150,7 +242,9 @@ npm ci
 npm run dev
 ```
 
-Vite serves the UI locally and proxies `/api` requests to the backend. Available frontend checks:
+The development server prints its local URL when it starts. Vite proxies `/api` requests to the configured backend target; the browser should use the frontend's relative API routes rather than a separately exposed database or broker address.
+
+Available frontend checks, run from `frontend/`:
 
 ```bash
 npm run lint
@@ -158,11 +252,42 @@ npm run test:render
 npm run build
 ```
 
-`test:render` is a server-render smoke check, not a replacement for browser end-to-end testing.
+`test:render` is a server-render smoke check, not a replacement for browser-based end-to-end testing.
+
+## Run the backend separately
+
+The backend can be run using the repository's Maven Wrapper when a compatible Java installation and local PostgreSQL, Redis, and Kafka configuration are available. From the repository root:
+
+```bash
+./mvnw -f backend/pom.xml spring-boot:run
+```
+
+On Windows PowerShell:
+
+```powershell
+.\mvnw.cmd -f backend/pom.xml spring-boot:run
+```
+
+The backend reads its configuration from Spring properties and environment variables. Start with the local Compose setup if you do not already have the required dependencies configured. Do not put production credentials into a checked-in properties file or paste them into logs, issues, screenshots, or chat.
+
+## Configuration and environment variables
+
+The project uses environment-based configuration for service connections and deployment-specific settings. The exact names and defaults are defined in the Compose files, `render.yaml`, and backend configuration. Review those files before running a service outside the provided local setup.
+
+Typical configuration categories include:
+
+- PostgreSQL JDBC URL, database name, username, and password.
+- Redis host, port, and connection settings for rate limiting.
+- Kafka bootstrap server, topic/consumer settings, and broker authentication where enabled.
+- JWT signing configuration and password-reset settings.
+- Frontend API proxy target and CORS origins for the environment.
+- Deployment hostnames and provider-specific health-check settings.
+
+Use local-only values for local development. Set deployment values in the hosting provider's private environment settings or a secure secret manager. Never commit real secret values. When sharing configuration examples, replace credentials with placeholders such as `REPLACE_ME` and do not include live endpoints tied to private credentials.
 
 ## API map
 
-All protected routes require a valid bearer token. Exact permissions are enforced by the API; this table is a navigation guide, not a substitute for authorization.
+All protected routes require a valid bearer token. This list is a navigation aid; actual authorization and resource ownership are enforced by the API.
 
 | Method | Route | Purpose |
 |---|---|---|
@@ -175,9 +300,9 @@ All protected routes require a valid bearer token. Exact permissions are enforce
 | `GET` | `/api/accounts/{accountNumber}/balance` | Calculate an account balance from ledger entries |
 | `GET` | `/api/accounts/{accountNumber}/ledger` | Read an authorized account's ledger |
 | `POST` | `/api/escrow/initiate` | Create an initiated escrow; requires an `Idempotency-Key` header |
-| `GET` | `/api/escrow/buyer` | List the authenticated buyer's escrows |
-| `GET` | `/api/escrow/seller` | List the authenticated seller's escrows |
-| `GET` | `/api/escrow/admin` | Admin escrow/dispute view |
+| `GET` | `/api/escrow/buyer` | List escrows for the authenticated buyer |
+| `GET` | `/api/escrow/seller` | List escrows for the authenticated seller |
+| `GET` | `/api/escrow/admin` | Admin escrow and dispute view |
 | `POST` | `/api/escrow/{id}/confirm` | Confirm an initiated escrow before its deadline |
 | `POST` | `/api/escrow/{id}/cancel` | Decline an initiated escrow before its deadline |
 | `POST` | `/api/escrow/{id}/fund` | Fund a confirmed (`CREATED`) escrow |
@@ -195,7 +320,7 @@ All protected routes require a valid bearer token. Exact permissions are enforce
 
 ## Tests and CI
 
-Run the backend suite from the repository root with Java 25:
+Run the backend test suite from the repository root with a compatible Java 25 installation:
 
 ```bash
 ./mvnw -f backend/pom.xml test
@@ -207,31 +332,74 @@ On Windows PowerShell:
 .\mvnw.cmd -f backend/pom.xml test
 ```
 
-The backend test suite covers areas including escrow transitions and expiry, idempotent initiation, ledger balance and rollback, concurrent release, Kafka consumer deduplication, authorization, login rate limiting, and registration roles. The GitHub Actions workflow also runs frontend lint/build checks and builds both Docker images.
+Frontend checks run from the frontend directory:
 
-Tests are software checks only; passing tests do not make this demo suitable for handling real money or sensitive data.
+```bash
+cd frontend
+npm ci
+npm run lint
+npm run test:render
+npm run build
+```
+
+The backend tests cover areas including escrow transitions and expiry, idempotent initiation, ledger balance and rollback, concurrent release, Kafka consumer deduplication, authorization, login rate limiting, and registration roles. GitHub Actions also runs configured frontend checks and builds the Docker images.
+
+These checks validate software behavior under their test conditions only. A passing test suite does not make this demo suitable for real-money transactions or sensitive data.
+
+## Troubleshooting
+
+### Compose services do not become healthy
+
+Check service state and logs before restarting:
+
+```bash
+docker compose ps
+docker compose logs --tail=200 backend
+```
+
+A first build may take time. Confirm Docker has enough disk and memory, and that required ports are not already occupied by another local service.
+
+### The frontend loads but API requests fail
+
+Confirm the backend is healthy at <http://localhost:8080/actuator/health>. Check the frontend's `/api` proxy configuration and backend logs. A page loading successfully does not confirm database, Kafka, or notification processing is healthy.
+
+### Kafka events or notifications appear delayed
+
+Check the backend logs, Kafka connection settings, and event consumer status. Confirm the configured credentials belong to the same Kafka cluster as the bootstrap server. Do not post broker credentials in logs or chat. The frontend notification list is not proof that the outbox publisher or consumer processed an event.
+
+### A confirmation countdown looks wrong
+
+The API-provided deadline is authoritative. Check the server response and timezone-aware timestamps rather than relying only on a screenshot or a stale page. Refresh the escrow from the API/UI and compare the current server-returned state and deadline.
+
+### A test command cannot find Java or Maven
+
+Use the included Maven Wrapper (`./mvnw` or `mvnw.cmd`) and install a compatible Java runtime. The wrapper supplies Maven; it does not install Java.
 
 ## Deployment
 
 ### Render demo
 
-The [`render.yaml`](render.yaml) Blueprint describes the API and static frontend services. Deployment requires the appropriate private environment variables in Render; **never commit secret values or paste them into chat**. The current Blueprint has `autoDeploy: false`, so a Git push alone does not trigger a deploy—use Render's manual deploy controls and verify both services after changes.
+The [`render.yaml`](render.yaml) Blueprint describes the API and static frontend services. Deployment requires private environment values configured in Render. **Never commit secrets or paste them into chat.** The current Blueprint has `autoDeploy: false`, so a Git push alone does not trigger deployment; use Render's manual deploy controls and verify the frontend, API health, database connection, and event path after changes.
 
-The API health endpoint is available at:
+API health endpoint:
 
 <https://revertpay-demo-api.onrender.com/actuator/health>
 
-A free host may sleep or take time to wake. An external uptime monitor checks endpoint availability only; it does not test the frontend, a full escrow flow, or notification delivery.
+Free-tier availability, sleep behavior, quotas, and provider policies can change. A health endpoint or uptime monitor checks endpoint availability only; it does not demonstrate that the UI, escrow workflow, ledger, or notifications work end to end.
 
 ### Self-hosted Docker Compose
 
-For the Caddy-fronted VM scaffold, see [`docs/deployment/oracle-vm.md`](docs/deployment/oracle-vm.md) and [`docker-compose.prod.yml`](docker-compose.prod.yml). The production Compose design exposes Caddy on ports 80/443; PostgreSQL, Redis, Kafka, and the backend remain private on Docker networks. Use only infrastructure you can keep free if possible, and do not open database, broker, cache, or backend ports to the public internet.
+For the Caddy-fronted VM scaffold, see [`docs/deployment/oracle-vm.md`](docs/deployment/oracle-vm.md) and [`docker-compose.prod.yml`](docker-compose.prod.yml). The production Compose design publishes Caddy on ports 80/443; PostgreSQL, Redis, Kafka, and the backend remain on private Docker networks. Keep those internal services off public interfaces and do not open their ports in cloud firewall rules.
 
-Kubernetes manifests are in [`k8s/`](k8s/); treat them as deployment scaffolding that still requires environment-specific configuration and validation.
+Prefer infrastructure that can be kept free when feasible. Provider free tiers and limits can change; verify costs, resource limits, and service availability in the provider dashboard before deploying.
+
+### Kubernetes scaffold
+
+Manifests are under [`k8s/`](k8s/). Treat them as deployment scaffolding, not a ready-to-run production chart. Review secrets, storage, ingress/TLS, resource requests, network policies, probes, and provider-specific configuration before using a cluster. Do not publish PostgreSQL, Redis, Kafka, or the backend directly to the internet.
 
 ## Admin setup
 
-Public registration is for buyers and sellers only. To make an already registered, controlled account an admin, use the SQL editor for the **dedicated `revertpay-demo` database** (not a shared/default database), substituting an email you control:
+Public registration is for buyers and sellers only. To promote an already registered, controlled account, use the SQL editor for the **dedicated `revertpay-demo` database** (not a shared/default database), substituting an email you control:
 
 ```sql
 UPDATE users
@@ -240,36 +408,24 @@ WHERE lower(email) = lower('your-controlled-admin@example.com')
 RETURNING id, email, role;
 ```
 
-The statement promotes an existing account; it does not create an account or set its password. Sign out and sign back in after a role change so the session gets a fresh JWT. Never enable public Admin self-registration.
-
-## Repository map
-
-```text
-.
-├── backend/                 Spring Boot API, domain logic, and tests
-├── frontend/                React + Vite application
-├── deploy/                  Caddy reverse-proxy configuration
-├── docs/
-│   ├── assets/              Animated SVG architecture and escrow diagrams
-│   ├── deployment/          VM deployment notes
-│   ├── learning/            Step-by-step engineering guide
-│   ├── learning-material/   Topic-based learning notes
-│   └── course/              Extended course material and PDFs
-├── k8s/                     Kubernetes manifests
-├── docker-compose.yml       Local development stack
-├── docker-compose.prod.yml  Private-network, Caddy-fronted stack
-├── render.yaml              Render Blueprint
-└── .github/workflows/       CI checks
-```
+This statement promotes an existing account; it does not create an account or set its password. Confirm the returned row before continuing. Sign out and sign back in after a role change so the account receives a fresh JWT. Never enable public Admin self-registration. Do not run this against a shared, unrelated, or production database.
 
 ## Safety and limitations
 
 - RevertPay is an educational portfolio/demo simulation, **not production financial infrastructure**.
 - Never enter real payment-card details, bank credentials, personal financial information, or sensitive customer data.
-- Demo balances are fictional ledger credits. There is no actual payment processor, custody, bank settlement, or guarantee of funds.
-- Put deployment secrets in the relevant provider's private environment settings. Keep them out of Git, screenshots, issue reports, and chat.
-- Use the dedicated demo database. Do not point this application at shared or unrelated databases.
-- Public URLs, free-tier availability, and provider limits can change; verify the service status before relying on a demo link.
+- Demo balances are fictional ledger credits. There is no payment processor, custody, bank settlement, or guarantee of funds.
+- Put deployment secrets in the relevant provider's private environment settings or a secret manager. Keep them out of Git, screenshots, issue reports, and chat.
+- Use a dedicated demo database. Do not point this application at shared or unrelated databases.
+- Do not expose PostgreSQL, Redis, Kafka, or backend application ports publicly. For the existing VM scaffold, publish HTTPS via Caddy only.
+- A health response, passing test, running container, or animated diagram is not evidence of production readiness or end-to-end financial correctness.
+- Public URLs, free-tier availability, and provider limits can change; verify service status and costs before relying on a demo link.
+
+## Contributing
+
+For a focused change, include a short description of the behavior being changed and the checks you ran. For workflow changes, consider the relevant roles, allowed state transitions, idempotency behavior, ledger balancing, notifications to the other participant, and failure/rollback cases.
+
+Before sharing a change, run the relevant frontend or backend checks described in [Tests and CI](#tests-and-ci). Do not include real credentials, customer records, or other sensitive data in test fixtures, screenshots, issue reports, or commits.
 
 ---
 
